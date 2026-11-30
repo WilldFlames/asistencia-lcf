@@ -3144,6 +3144,10 @@ tr:hover td{background:#f8fafc;}
     <p style="font-size:12px;color:var(--muted);margin-top:6px;" id="mat-anio-nota"></p>
     <div id="mat-carga-estado" style="display:none;font-size:12px;color:var(--azul);font-weight:bold;margin-top:7px;">⏳ Actualizando expedientes…</div>
     <div id="alert-mat" class="alert" style="margin-top:10px;"></div>
+    <details id="mat-reingresos-panel" style="display:none;margin:10px 0;">
+      <summary style="cursor:pointer;font-weight:bold;">Solicitudes de reingreso (<span id="mat-reingresos-total">0</span>)</summary>
+      <div id="mat-reingresos-lista"></div>
+    </details>
 
     <!-- Resumen por nivel -->
     <div id="mat-resumen-niveles" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;"></div>
@@ -3558,6 +3562,7 @@ tr:hover td{background:#f8fafc;}
           onkeydown="if(event.key==='Enter') cargarDatosMatricula()"/>
         <button class="btn btn-primary" onclick="cargarDatosMatricula()">🔍 Cargar</button>
       </div>
+      <div id="mat-aviso-archivo" class="alert" role="status"></div>
 
       <!-- Formulario datos (oculto hasta cargar cédula) -->
       <div id="mat-form-datos" style="display:none;">
@@ -12381,6 +12386,9 @@ async function eliminarMatricula(id, nombre){
 }
 
 function abrirNuevaMatricula(){
+  matBusquedaToken++;
+  matArchivoEnConsulta=null;
+  document.getElementById("mat-aviso-archivo").className="alert";
   matEstId = null; matEncIdx = 0; matDatosGuardados = null; matPasoHabilitado = 1;
   document.getElementById("mat-buscar-cedula").value = "";
   document.getElementById("mat-form-datos").style.display = "none";
@@ -21136,6 +21144,89 @@ const CICLO_MAT = {7:"III Ciclo de la Educación General Básica",
                    9:"III Ciclo de la Educación General Básica",
                    10:"Educación Diversificada",11:"Educación Diversificada"};
 let matEstId = null, matEncIdx = 0, matDatosGuardados = null;
+let matBusquedaToken=0;
+let matArchivoEnConsulta=null;
+let matConsultaReingresos=false;
+let matUltimaBandejaReingresos="";
+
+setInterval(async ()=>{
+  if(matConsultaReingresos||document.hidden||!matAnio||!document.getElementById('page-matricula')?.classList.contains('active'))return;
+  matConsultaReingresos=true;
+  const anio=matAnio;
+  const ficha=matArchivoEnConsulta;
+  const panel=document.getElementById("mat-reingresos-panel");
+  panel.style.display=ME?.rol==="auxiliar"?"":"none";
+  try{
+    await Promise.all([
+      ficha?.permiso_reingreso?.solicitud?.estado==="pendiente" && document.getElementById("modal-matricula").classList.contains("show")
+        ? matConsultarDecisionReingreso(ficha,anio):null,
+      ME?.rol==="auxiliar"?matCargarBandejaReingresos(anio):null,
+    ]);
+  }catch{}finally{matConsultaReingresos=false;}
+},1000);
+
+async function matCargarBandejaReingresos(anio){
+  const filas=await api(`/api/matricula/reingresos/${anio}`);
+  if(anio!==matAnio||!Array.isArray(filas))return;
+  const firma=JSON.stringify([anio,filas]);
+  if(firma===matUltimaBandejaReingresos)return;
+  matUltimaBandejaReingresos=firma;
+  document.getElementById("mat-reingresos-total").textContent=filas.length;
+  document.getElementById("mat-reingresos-lista").innerHTML=filas.map(s=>`<div class="card" style="margin:8px 0;">
+    <strong>${htmlSeguro(s.estudiante)} · ${htmlSeguro(s.cedula)}</strong>
+    <p>${htmlSeguro(s.motivo)} <small>· Solicitado por ${htmlSeguro(s.solicitante)}</small></p>
+    <button class="btn btn-success btn-xs" onclick="matDecidirReingreso('${s.id}','aprobada',this)">Aprobar</button>
+    <button class="btn btn-outline btn-xs" onclick="matDecidirReingreso('${s.id}','rechazada',this)">Rechazar</button>
+  </div>`).join("")||"<p>No hay solicitudes pendientes para este curso.</p>";
+}
+
+async function matDecidirReingreso(id,estado,boton){
+  const nota=prompt(estado==="aprobada"?"Nota de aprobación (opcional)":"Motivo del rechazo");
+  if(nota===null || estado==="rechazada"&&!nota.trim())return;
+  boton.disabled=true;
+  try{
+    await api(`/api/matricula/reingresos/${id}`,"PUT",{estado,nota});
+    await matCargarBandejaReingresos(matAnio);
+    sa("alert-mat",estado==="aprobada"?"Reingreso aprobado.":"Solicitud rechazada.","success");
+  }catch(e){sa("alert-mat",e.message,"danger");}
+  finally{boton.disabled=false;}
+}
+
+async function matConsultarDecisionReingreso(ficha,anio){
+  const data=await api(`/api/matricula/cedula/${encodeURIComponent(ficha.cedula)}?anio=${anio}`);
+  if(!data||ficha!==matArchivoEnConsulta||anio!==matAnio||document.getElementById("mat-buscar-cedula").value.trim()!==ficha.cedula)return;
+  if(data.permiso_reingreso?.puede||data.fuente!=="archivo")await cargarDatosMatricula();
+  else if(data.permiso_reingreso?.solicitud?.estado!=="pendiente")matMostrarAvisoArchivo(data);
+}
+
+async function matSolicitarReingreso(boton){
+  const ficha=matArchivoEnConsulta,anio=matAnio;
+  if(!ficha)return;
+  const motivo=prompt("Motivo de la solicitud de reingreso");
+  if(!motivo?.trim())return;
+  boton.disabled=true;
+  try{
+    await api("/api/matricula/reingresos","POST",{estudiante_id:ficha.id,anio,motivo});
+    if(ficha===matArchivoEnConsulta&&anio===matAnio)await cargarDatosMatricula();
+  }catch(e){sa("alert-mat-modal",e.message,"danger");}
+  finally{boton.disabled=false;}
+}
+
+function matMostrarAvisoArchivo(data){
+  const aviso=document.getElementById("mat-aviso-archivo");
+  const permiso=data.permiso_reingreso;
+  const solicitud=permiso?.solicitud;
+  matArchivoEnConsulta=permiso?.puede?null:data;
+  aviso.className="alert show alert-warning";
+  aviso.innerHTML=`<strong>Estudiante en Archivo</strong>
+    <p>${htmlSeguro(nombreEstudianteLista(data))} · ${htmlSeguro(data.cedula)}</p>
+    <p>Última sección: ${htmlSeguro(data.seccion_archivo||"Sin dato")} · Fecha de retiro: ${htmlSeguro(data.fecha_retiro?fmtF(data.fecha_retiro):"Sin dato")}</p>
+    <p>Idioma: ${htmlSeguro(data.idioma||"Sin dato")} · Tecnología: ${htmlSeguro(data.tecnologia||"Sin dato")}</p>
+    ${permiso?.puede?"<p>Podés continuar con el trámite de reingreso.</p>"
+      :solicitud?.estado==="pendiente"?"<p>Solicitud enviada. La pantalla se actualizará cuando una auxiliar responda.</p>"
+      :`${solicitud?.estado==="rechazada"?`<p>Solicitud rechazada. ${htmlSeguro(solicitud.nota||"")}</p>`:""}
+        <button class="btn btn-outline btn-sm" onclick="matSolicitarReingreso(this)">Solicitar aprobación</button>`}`;
+}
 let matFichaDestino=null;
 
 function matEsperaIdiomaTec(ficha){
@@ -21153,7 +21244,7 @@ function matConfigurarNiveles(ficha){
   const check=document.getElementById("mat-convocatoria");
   check.disabled=matEsperaIdiomaTec(ficha);
   if(check.disabled)check.checked=true;
-  const actual=Number(ficha?.nivel_actual);
+  const actual=Number(ficha?.nivel_actual)|| (ficha?.archivado?parseInt(ficha.seccion_archivo,10):0);
   const regular=ficha?.fuente==='estudiante' && actual>=7 && actual<=11;
   const niveles=regular
     ? (matAnio>matAnioActual() && actual<11?[actual,actual+1]:[actual])
@@ -21164,7 +21255,7 @@ function matConfigurarNiveles(ficha){
   const guardado=Number(borrador?.nivel||ficha?.nivel_solicitado||ficha?.nivel_matricula);
   sel.value=(borrador||ficha?.matricula_seccion_id) && niveles.includes(guardado)?guardado
     : ficha?.repitente && niveles.includes(actual)?actual
-    : ficha?.fuente==='prematricula'?7:regular?niveles.at(-1):matEsperaIdiomaTec(ficha)?10:niveles.includes(guardado)?guardado:'';
+    : ficha?.fuente==='prematricula'?7:regular?(ficha?.archivado?actual:niveles.at(-1)):matEsperaIdiomaTec(ficha)?10:niveles.includes(guardado)?guardado:'';
   document.getElementById('mat-destino').innerHTML='';
   document.getElementById('mat-destino-tec').innerHTML='';
   matActualizarDestino(false,borrador?borrador.seccion_id:ficha?.matricula_seccion_id);
@@ -21411,9 +21502,26 @@ function matHabitaChange(){
 async function cargarDatosMatricula(){
   const cedula = document.getElementById("mat-buscar-cedula").value.trim();
   if(!cedula){ sa("alert-mat-modal","Ingresá la cédula primero.","danger"); return; }
+  const token=++matBusquedaToken;
+  const anio=matAnio;
+  const avisoArchivo=document.getElementById("mat-aviso-archivo");
+  matArchivoEnConsulta=null;
+  avisoArchivo.className="alert";
+  avisoArchivo.replaceChildren();
+  matEstId=null;
+  matDatosGuardados=null;
+  matPasoHabilitado=1;
+  document.getElementById("mat-form-datos").style.display="none";
+  document.getElementById("mat-btn-guardar").style.display="none";
   sa("alert-mat-modal","Buscando...","");
   try{
-    const data = await api(`/api/matricula/cedula/${cedula}?anio=${matAnio}`);
+    const data = await api(`/api/matricula/cedula/${encodeURIComponent(cedula)}?anio=${anio}`);
+    if(token!==matBusquedaToken||anio!==matAnio)return;
+    if(data?.fuente==="archivo"||data?.archivado){
+      document.getElementById("alert-mat-modal").className="alert";
+      matMostrarAvisoArchivo(data);
+      if(data.fuente==="archivo")return;
+    }
     document.getElementById("mat-form-datos").style.display = "";
     document.getElementById("mat-btn-guardar").style.display = "";
     document.getElementById("mat-encargados-container").innerHTML = "";
@@ -21475,7 +21583,7 @@ async function cargarDatosMatricula(){
       sa("alert-mat-modal","Estudiante nuevo — completá todos los campos.","warning");
     }
     matConfigurarNiveles(data);
-  }catch(e){ sa("alert-mat-modal","Error: "+e.message,"danger"); }
+  }catch(e){ if(token===matBusquedaToken&&anio===matAnio)sa("alert-mat-modal","Error: "+e.message,"danger"); }
 }
 
 function agregarEncargadoMat(data=null){

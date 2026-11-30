@@ -1081,6 +1081,22 @@ async function initDB() {
     )`);
     await client.query(`ALTER TABLE idioma_tecnologia_transicion ADD COLUMN IF NOT EXISTS numero_boleta VARCHAR(40)`);
     await client.query(`ALTER TABLE matricula ADD COLUMN IF NOT EXISTS destino_borrador JSONB`);
+    await client.query(`ALTER TABLE matricula ADD COLUMN IF NOT EXISTS reingreso_archivo BOOLEAN NOT NULL DEFAULT false`);
+    await client.query(`CREATE TABLE IF NOT EXISTS solicitudes_reingreso_matricula (
+      id BIGSERIAL PRIMARY KEY,
+      estudiante_id INTEGER NOT NULL REFERENCES estudiantes(id),
+      anio INTEGER NOT NULL,
+      retiro_en TIMESTAMP,
+      solicitada_por INTEGER NOT NULL REFERENCES usuarios(id),
+      motivo TEXT NOT NULL,
+      estado TEXT NOT NULL DEFAULT 'pendiente' CHECK(estado IN ('pendiente','aprobada','rechazada')),
+      solicitada_en TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      decidida_por INTEGER REFERENCES usuarios(id),
+      decidida_en TIMESTAMPTZ,
+      nota TEXT
+    )`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_reingreso_matricula
+      ON solicitudes_reingreso_matricula(anio,estudiante_id,solicitada_por,id DESC)`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_matricula_pendiente_anio
       ON matricula(anio, estado) WHERE estado='pendiente_matricula'`);
     // Normalizar reservas ya existentes: la letra se deriva siempre de la

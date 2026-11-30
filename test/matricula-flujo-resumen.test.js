@@ -98,6 +98,45 @@ test("Idioma y Tecnología conserva las elecciones y aplica la condición al añ
   assert.match(frontend,/value="\$\{htmlSeguro\(e\.numero_boleta\)\}"/);
 });
 
+test("buscar una cédula archivada muestra el retiro y la última elección sin iniciar matrícula",async()=>{
+  const vm=require("node:vm");
+  const ruta=matricula.match(/router\.get\("\/cedula\/:cedula", canAccess, ([\s\S]*?)\n\}\);/)[1]+"\n}";
+  const consultas=[];
+  const historica=matricula.match(/async function eleccionArchivada\([\s\S]*?\n\}/)[0];
+  const permiso=matricula.match(/async function permisoReingreso\([\s\S]*?\n\}/)[0];
+  const buscar=vm.runInNewContext(`${historica}\n${permiso}\n(${ruta})`,{esAuxiliarReingreso:u=>u.rol==="auxiliar",pool:{query:async(sql,params)=>{
+    consultas.push({sql,params});
+    return consultas.length===1?{rows:[{id:7,archivado:true,cedula:"001",seccion_archivo:"10-2",idioma:"Francés"}]}
+      :consultas.length===2?{rows:[{idioma:"Inglés",tecnologia:"Diseño Publicitario"}]}:{rows:[]};
+  }}});
+  let ficha;
+  const res={set:()=>res,json:respuesta=>{ficha=respuesta;}};
+  await buscar({params:{cedula:"001"},query:{anio:"2027"},session:{usuario:{id:9,rol:"admin"}}},res);
+  assert.equal(ficha.fuente,"archivo");
+  assert.equal(ficha.seccion_archivo,"10-2");
+  assert.equal(ficha.idioma,"Francés");
+  assert.equal(ficha.tecnologia,"Diseño Publicitario");
+  assert.equal(consultas.length,3);
+  assert.ok(consultas.every(c=>/^\s*SELECT/.test(c.sql)));
+  assert.match(frontend,/if\(data\.fuente==="archivo"\)return/);
+});
+
+test("solo la auxiliar puede matricular desde Archivo sin una aprobación de reingreso",async()=>{
+  const vm=require("node:vm");
+  const fuente=matricula.match(/const esAuxiliarReingreso=[^\n]+/)[0];
+  const permiso=matricula.match(/async function permisoReingreso\([\s\S]*?\n\}/)[0];
+  const consultar=vm.runInNewContext(`${fuente}\n(${permiso})`);
+  assert.equal((await consultar(7,2027,{id:9,rol:"auxiliar"},{})).puede,true);
+  for(const estado of [null,"pendiente","rechazada","aprobada"]){
+    const r=await consultar(7,2027,{id:10,rol:"admin"},{query:async(sql,params)=>{
+      assert.match(sql,/sr\.retiro_en IS NOT DISTINCT FROM e\.fecha_retiro/);
+      assert.equal(params.join(","),"7,2027,10");
+      return {rows:estado?[{estado}]:[]};
+    }});
+    assert.equal(r.puede,estado==="aprobada");
+  }
+});
+
 test("la matrícula serializa el cierre por año y alterna talleres respetando los grupos ocupados",async()=>{
   const vm=require("node:vm");
   const fuente=matricula.match(/async function balancearSubgrupos\([\s\S]*?\n\}/)[0];

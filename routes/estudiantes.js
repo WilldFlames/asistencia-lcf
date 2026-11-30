@@ -831,7 +831,7 @@ router.post("/:id/archivar", canManage, async (req, res) => {
 
   // Archivar — mantener activo=true pero archivado=true
   await pool.query(`
-    UPDATE estudiantes SET
+    WITH retiro AS (UPDATE estudiantes SET
       archivado=true,
       fecha_archivo=CURRENT_DATE,
       motivo_archivo=$1,
@@ -841,8 +841,10 @@ router.post("/:id/archivar", canManage, async (req, res) => {
       motivo_retiro=$1,
       seccion_archivo=$4,
       seccion_id=NULL
-    WHERE id=$5
-  `, [motivo||null, justificacion.trim(), u.id, est.seccion_nombre||null, req.params.id]);
+    WHERE id=$5 RETURNING id)
+    UPDATE matricula m SET reingreso_archivo=false
+    FROM retiro WHERE m.estudiante_id=retiro.id AND m.reingreso_archivo=true AND m.anio>=$6
+  `, [motivo||null, justificacion.trim(), u.id, est.seccion_nombre||null, req.params.id, anioArchivo]);
 
   // Notificar al guía y solo a docentes que atendían ese subgrupo.
   if(est.sec_id){
