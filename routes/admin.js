@@ -767,6 +767,65 @@ router.post("/asignaciones", onlyAdmin, async (req, res) => {
   }
 });
 
+async function resumenBorradoAsignaciones(anio,db){
+  const {rows}=await db.query(`WITH objetivo AS (SELECT id FROM asignaciones WHERE anio=$1)
+    SELECT (SELECT COUNT(*)::int FROM objetivo) AS total,
+      (SELECT COUNT(*)::int FROM horarios h JOIN objetivo a ON a.id=h.asignacion_id) AS celdas_vinculadas,
+      (EXISTS(SELECT 1 FROM sesiones_asistencia x JOIN objetivo a ON a.id=x.asignacion_id)
+        OR EXISTS(SELECT 1 FROM calificaciones_simplificadas x JOIN objetivo a ON a.id=x.asignacion_id)
+        OR EXISTS(SELECT 1 FROM boletas_conducta x JOIN objetivo a ON a.id=x.asignacion_id)
+        OR EXISTS(SELECT 1 FROM cartas_ausentismo x JOIN objetivo a ON a.id=x.asignacion_id)
+        OR EXISTS(SELECT 1 FROM convocatoria_ausentismo x JOIN objetivo a ON a.id=x.asignacion_id)
+        OR EXISTS(SELECT 1 FROM alertas_tempranas x JOIN objetivo a ON a.id=x.asignacion_id)
+        OR EXISTS(SELECT 1 FROM registro_llamadas x JOIN objetivo a ON a.id=x.asignacion_id)
+        OR EXISTS(SELECT 1 FROM citas x JOIN objetivo a ON a.id=x.asignacion_id)
+        OR EXISTS(SELECT 1 FROM convocatoria_materias x JOIN objetivo a ON a.id=x.asignacion_id)) AS tiene_registros`,
+    [anio]);
+  return rows[0];
+}
+
+router.get("/asignaciones/borrado/resumen",onlyAdmin,async(req,res)=>{
+  const anio=Number(req.query.anio);
+  if(anio!==(await obtenerAnioActivo())+1)
+    return res.status(409).json({error:"El borrado masivo está disponible para el próximo curso lectivo."});
+  const resumen=await resumenBorradoAsignaciones(anio,pool);
+  res.set("Cache-Control","no-store").json({anio,...resumen});
+});
+
+router.delete("/asignaciones/anio/:anio",onlyAdmin,async(req,res)=>{
+  const anio=Number(req.params.anio);
+  const totalConfirmado=req.body?.confirmar_total;
+  if(!Number.isInteger(anio)||req.body?.confirmar_anio!==anio||!Number.isInteger(totalConfirmado)||totalConfirmado<1)
+    return res.status(400).json({error:"Confirmá el año y la cantidad de asignaciones a eliminar."});
+  const client=await pool.connect();
+  try{
+    await client.query("BEGIN");
+    // Comparte el bloqueo de año con Aplicar Matrículas.
+    await client.query("SELECT pg_advisory_xact_lock($1)",[anio]);
+    if(anio!==(await obtenerAnioActivo(client))+1){
+      await client.query("ROLLBACK");
+      return res.status(409).json({error:"El curso seleccionado debe seguir siendo el próximo curso lectivo."});
+    }
+    await client.query("LOCK TABLE asignaciones IN SHARE ROW EXCLUSIVE MODE");
+    await client.query("SELECT id FROM asignaciones WHERE anio=$1 ORDER BY id FOR UPDATE",[anio]);
+    const resumen=await resumenBorradoAsignaciones(anio,client);
+    if(resumen.celdas_vinculadas||resumen.tiene_registros||resumen.total!==totalConfirmado){
+      await client.query("ROLLBACK");
+      return res.status(409).json({error:resumen.celdas_vinculadas
+        ?"Hay celdas del horario vinculadas a estas asignaciones. Primero revisá el horario de ese curso."
+        :resumen.tiene_registros?"Hay registros vinculados a estas asignaciones. El borrado masivo se detuvo."
+        :"La cantidad de asignaciones cambió. Volvé a consultar el resumen."});
+    }
+    const r=await client.query("DELETE FROM asignaciones WHERE anio=$1",[anio]);
+    await client.query("COMMIT");
+    res.json({anio,borradas:r.rowCount});
+  }catch(e){
+    await client.query("ROLLBACK");
+    console.error("Borrado anual de asignaciones:",e.message);
+    res.status(500).json({error:"No se pudo borrar el lote de asignaciones."});
+  }finally{client.release();}
+});
+
 router.delete("/asignaciones/:id", onlyAdmin, async (req, res) => {
   await pool.query("DELETE FROM asignaciones WHERE id=$1", [req.params.id]);
   res.json({ ok: true });
@@ -776,32 +835,58 @@ router.put("/asignaciones/:id", onlyAdmin, async (req, res) => {
   const { profesor_id, seccion_id, materia_id, lecciones_semana, subgrupo } = req.body;
   if(!profesor_id || !seccion_id || !materia_id)
     return res.status(400).json({ error: "Faltan campos requeridos." });
-  // Nota: NO se permite cambiar 'periodo' desde el editor manual (eso solo lo hace el módulo de intercambio)
-  const actual = await pool.query(`SELECT a.*,m.nombre AS materia_nombre,s.nivel
-    FROM asignaciones a JOIN materias m ON m.id=a.materia_id JOIN secciones s ON s.id=a.seccion_id
-    WHERE a.id=$1`, [req.params.id]);
-  if(!actual.rows.length) return res.status(404).json({ error: "Asignación no encontrada." });
-  const a0 = actual.rows[0];
-  const esTallerRotativo = Number(a0.anio) >= 2027 && Number(a0.nivel) >= 7 && Number(a0.nivel) <= 9 &&
-    ['Educación para el Hogar','Artes Industriales'].includes(a0.materia_nombre);
-  if(esTallerRotativo) {
-    if(Number(seccion_id)!==Number(a0.seccion_id) || Number(materia_id)!==Number(a0.materia_id))
-      return res.status(409).json({ error:'En Hogar/Industriales no se cambia sección ni materia desde el editor. Eliminá y configurá nuevamente si fuera indispensable.' });
-    const periodoPareja = (a0.periodo||'I Período') === 'I Período' ? 'II Período' : 'I Período';
-    const subgrupoPareja = a0.subgrupo === 'A' ? 'B' : 'A';
-    await pool.query(`UPDATE asignaciones SET profesor_id=$1, lecciones_semana=$2
-      WHERE seccion_id=$3 AND materia_id=$4 AND anio=$5
-        AND COALESCE(periodo,'I Período')=$6 AND subgrupo=$7`,
-      [profesor_id, lecciones_semana||4, a0.seccion_id, a0.materia_id, a0.anio, periodoPareja, subgrupoPareja]);
+
+  let client;
+  try{
+    client=await pool.connect();
+    await client.query("BEGIN");
+    // El período solo se cambia desde el módulo de intercambio.
+    const actual = await client.query(`SELECT a.*,m.nombre AS materia_nombre,s.nivel
+      FROM asignaciones a JOIN materias m ON m.id=a.materia_id JOIN secciones s ON s.id=a.seccion_id
+      WHERE a.id=$1`, [req.params.id]);
+    if(!actual.rows.length){
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Asignación no encontrada." });
+    }
+    const a0 = actual.rows[0];
+    const esTallerRotativo = Number(a0.anio) >= 2027 && Number(a0.nivel) >= 7 && Number(a0.nivel) <= 9 &&
+      ['Educación para el Hogar','Artes Industriales'].includes(a0.materia_nombre);
+    if(esTallerRotativo) {
+      if(Number(seccion_id)!==Number(a0.seccion_id) || Number(materia_id)!==Number(a0.materia_id)){
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error:'En Hogar/Industriales no se cambia sección ni materia desde el editor. Eliminá y configurá nuevamente si fuera indispensable.' });
+      }
+      const periodoPareja = (a0.periodo||'I Período') === 'I Período' ? 'II Período' : 'I Período';
+      const subgrupoPareja = a0.subgrupo === 'A' ? 'B' : 'A';
+      await client.query(`UPDATE asignaciones SET profesor_id=$1, lecciones_semana=$2
+        WHERE seccion_id=$3 AND materia_id=$4 AND anio=$5
+          AND COALESCE(periodo,'I Período')=$6 AND subgrupo=$7`,
+        [profesor_id, lecciones_semana||4, a0.seccion_id, a0.materia_id, a0.anio, periodoPareja, subgrupoPareja]);
+    }
+    const subgrupoFinal = esTallerRotativo ? a0.subgrupo : (subgrupo || null);
+    const r = await client.query(
+      `UPDATE asignaciones SET profesor_id=$1, seccion_id=$2, materia_id=$3,
+       lecciones_semana=$4, subgrupo=$5 WHERE id=$6 RETURNING id`,
+      [profesor_id, seccion_id, materia_id, lecciones_semana || 4, subgrupoFinal, req.params.id]
+    );
+    if(!r.rows.length){
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Asignación no encontrada." });
+    }
+    await client.query("COMMIT");
+    res.json({ ok: true });
+  }catch(e){
+    if(client)await client.query("ROLLBACK").catch(()=>{});
+    if(e.code==="23505"){
+      return res.status(409).json({
+        error:"Ya existe una asignación con ese docente, sección, materia y grupo en el mismo año y período. Revisá la fila existente antes de volver a guardar."
+      });
+    }
+    console.error("Editar asignación:",e.code||e.message);
+    res.status(500).json({error:"No se pudo guardar la asignación."});
+  }finally{
+    client?.release();
   }
-  const subgrupoFinal = esTallerRotativo ? a0.subgrupo : (subgrupo || null);
-  const r = await pool.query(
-    `UPDATE asignaciones SET profesor_id=$1, seccion_id=$2, materia_id=$3,
-     lecciones_semana=$4, subgrupo=$5 WHERE id=$6 RETURNING id`,
-    [profesor_id, seccion_id, materia_id, lecciones_semana || 4, subgrupoFinal, req.params.id]
-  );
-  if(!r.rows.length) return res.status(404).json({ error: "Asignación no encontrada." });
-  res.json({ ok: true });
 });
 
 router.get("/profesores", async (req, res) => {

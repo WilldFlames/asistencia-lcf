@@ -1472,11 +1472,18 @@ tr:hover td{background:#f8fafc;}
       </div>
       <div class="fg" style="min-width:240px;">
         <label>Filtrar por profesor</label>
-        <select id="filtro-prof-asig" onchange="filtrarAsignacionesPorProfesor()">
+        <select id="filtro-prof-asig" onchange="renderAsignaciones()">
           <option value="">— Todos —</option>
         </select>
       </div>
-      <button class="btn btn-outline btn-sm" onclick="document.getElementById('filtro-prof-asig').value='';filtrarAsignacionesPorProfesor()">Limpiar filtro</button>
+      <div class="fg" style="min-width:150px;">
+        <label for="filtro-sec-asig">Filtrar por sección</label>
+        <select id="filtro-sec-asig" onchange="renderAsignaciones()">
+          <option value="">Todas las secciones</option>
+        </select>
+      </div>
+      <button class="btn btn-outline btn-sm" onclick="limpiarFiltrosAsignaciones()">Limpiar filtros</button>
+      <button class="btn btn-danger btn-sm" id="asig-btn-borrar-anio" onclick="borrarAsignacionesAnio()" style="display:none;">Borrar asignaciones del año</button>
     </div>
     <div id="asig-aviso-anio" style="display:none;background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;border-radius:7px;padding:8px 12px;font-size:12.5px;margin-bottom:10px;"></div>
     <div class="table-wrap"><table>
@@ -7990,6 +7997,36 @@ async function guardarSec(id){
 //  ASIGNACIONES
 // ════════════════════════════════════
 let asigData = [];
+async function borrarAsignacionesAnio(){
+  const sel=document.getElementById("filtro-anio-asig");
+  const btn=document.getElementById("asig-btn-borrar-anio");
+  const anio=Number(sel.value);
+  if(ME?.rol!=="admin"||anio!==ANIO_LECTIVO_ACTIVO+1||btn.disabled)return;
+  btn.disabled=true;
+  try{
+    const resumen=await api(`/api/admin/asignaciones/borrado/resumen?anio=${anio}`);
+    if(!resumen||Number(sel.value)!==anio)return;
+    if(resumen.celdas_vinculadas)
+      return sa("alert-asig",`Hay ${resumen.celdas_vinculadas} celdas del horario vinculadas a estas asignaciones. Revisá el horario de ${anio} antes de borrar.`,"warning");
+    if(resumen.tiene_registros)
+      return sa("alert-asig","Hay registros vinculados a estas asignaciones. El lote está protegido.","warning");
+    if(!resumen.total)return sa("alert-asig",`${anio} ya está sin asignaciones.`,"warning");
+    const escrito=prompt(`Se borrarán las ${resumen.total} asignaciones docentes de ${anio}, incluidas las de todos los profesores. Escribí ${anio} para confirmar.`);
+    if(escrito===null)return;
+    if(escrito.trim()!==String(anio)||Number(sel.value)!==anio)
+      return sa("alert-asig",`Confirmá el año ${anio} en el selector y en el mensaje.`,"warning");
+    const r=await api(`/api/admin/asignaciones/anio/${anio}`,"DELETE",{confirmar_anio:anio,confirmar_total:resumen.total});
+    if(!r)return;
+    if(Number(sel.value)===anio){
+      try{await cargarAsignaciones();}catch{
+        return sa("alert-asig",`Se borraron ${r.borradas} asignaciones de ${anio}. Actualizá la lista.`,"warning");
+      }
+    }
+    sa("alert-asig",`Se borraron ${r.borradas} asignaciones de ${anio}.`,"success");
+  }catch(e){sa("alert-asig",e.message,"danger");}
+  finally{btn.disabled=false;}
+}
+
 async function cargarAsignaciones(){
   // Poblar selector de año si está vacío
   const selAnio = document.getElementById("filtro-anio-asig");
@@ -8001,6 +8038,9 @@ async function cargarAsignaciones(){
     `;
   }
   const anio = selAnio?.value || String(actual);
+  const btnBorrar=document.getElementById("asig-btn-borrar-anio");
+  btnBorrar.style.display=ME?.rol==="admin"&&Number(anio)===actual+1?"":"none";
+  btnBorrar.textContent=`Borrar asignaciones de ${anio}`;
   // Aviso si es año futuro
   const aviso = document.getElementById("asig-aviso-anio");
   if(aviso){
@@ -8012,7 +8052,7 @@ async function cargarAsignaciones(){
     }
   }
   const rows=await api(`/api/admin/asignaciones?anio=${anio}`);
-  if(!rows)return;
+  if(!rows||selAnio.value!==anio)return;
   asigData = rows;
   // Llenar dropdown de profesores únicos (preservar la selección actual)
   const selProf = document.getElementById("filtro-prof-asig");
@@ -8029,14 +8069,22 @@ async function cargarAsignaciones(){
       profsArr.map(([id,nom])=>`<option value="${id}">${nom}</option>`).join("");
     selProf.value = prev; // mantener selección si todavía existe
   }
+  const selSec=document.getElementById("filtro-sec-asig");
+  const seccionAnterior=selSec.value;
+  const secciones=new Map(rows.map(a=>[String(a.seccion_id),a.seccion_nombre]));
+  const ordenadas=[...secciones].sort((a,b)=>a[1].localeCompare(b[1],"es",{numeric:true}));
+  selSec.innerHTML='<option value="">Todas las secciones</option>'+
+    ordenadas.map(([id,nombre])=>`<option value="${htmlSeguro(id)}">${htmlSeguro(nombre)}</option>`).join("");
+  selSec.value=secciones.has(seccionAnterior)?seccionAnterior:"";
   renderAsignaciones();
 }
 function renderAsignaciones(){
   const tbody=document.getElementById("asig-body");
   const filtroProf = document.getElementById("filtro-prof-asig")?.value || "";
-  let rows = asigData || [];
-  if(filtroProf) rows = rows.filter(a => String(a.profesor_id) === String(filtroProf));
-  if(!rows.length){tbody.innerHTML=`<tr><td colspan="7" class="empty">${filtroProf?"Este profesor no tiene asignaciones":"Sin asignaciones"}</td></tr>`;return;}
+  const filtroSec=document.getElementById("filtro-sec-asig").value;
+  const rows=asigData.filter(a=>(!filtroProf||String(a.profesor_id)===filtroProf)
+    && (!filtroSec||String(a.seccion_id)===filtroSec));
+  if(!rows.length){tbody.innerHTML=`<tr><td colspan="7" class="empty">${filtroProf||filtroSec?"No hay asignaciones con los filtros seleccionados":"Sin asignaciones"}</td></tr>`;return;}
   // Solo el admin puede tocar el modo simplificado de las asignaciones.
   const puedeToggle = ME.rol === 'admin';
   tbody.innerHTML=rows.map(a=>{
@@ -8142,7 +8190,11 @@ async function guardarSimplPeriodos(){
 // Activar/desactivar el modo simplificado en UNA asignación puntual.
 // Solo el admin. El cambio NO borra calificaciones existentes — solo cambia
 // qué pantalla ve el profe (grilla de % por rubro vs evaluaciones detalladas).
-function filtrarAsignacionesPorProfesor(){ renderAsignaciones(); }
+function limpiarFiltrosAsignaciones(){
+  document.getElementById("filtro-prof-asig").value="";
+  document.getElementById("filtro-sec-asig").value="";
+  renderAsignaciones();
+}
 
 // Llama al endpoint de diagnóstico y muestra el resultado en un alert.
 // Útil cuando una asignación funciona raro (no carga estudiantes, no guarda
