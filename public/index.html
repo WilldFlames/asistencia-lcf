@@ -229,6 +229,13 @@ body{font-family:Arial,sans-serif;background:var(--bg);color:var(--text);min-hei
 .it-choice-card .num{font-size:25px;line-height:1;color:var(--it-color,var(--azul2));}
 .it-choice-card .lbl{margin-top:6px;font-size:10.5px;line-height:1.2;text-transform:none;}
 .it-choice-card .it-group{display:block;margin-top:3px;font-size:9.5px;color:var(--muted);}
+.it-elecciones-cruce{margin-bottom:14px;}
+.it-elecciones-cruce table{table-layout:fixed;font-size:12px;}
+.it-elecciones-cruce th,.it-elecciones-cruce td{white-space:normal;text-align:center;font-variant-numeric:tabular-nums;}
+.it-elecciones-cruce tr>:first-child{text-align:left;width:20%;}
+@media(max-width:600px){
+  .it-elecciones-cruce th,.it-elecciones-cruce td{padding:6px 4px;font-size:11px;}
+}
 @media(max-width:760px){
   .it-stats-primary{grid-template-columns:repeat(2,minmax(0,1fr))!important;}
   .it-choice-stats{grid-template-columns:repeat(2,minmax(0,1fr))!important;}
@@ -2636,6 +2643,21 @@ tr:hover td{background:#f8fafc;}
       <div class="stat it-choice-card" style="--it-color:#18a66a;"><div class="num" id="it-ingles-conversacional">0</div><div class="lbl">🗣️ Inglés Conversacional</div><span class="it-group">Grupo A</span></div>
       <div class="stat it-choice-card" style="--it-color:#ed8a32;"><div class="num" id="it-diseno-publicitario">0</div><div class="lbl">🎨 Diseño Publicitario</div><span class="it-group">Grupo B</span></div>
       <div class="stat it-choice-card" style="--it-color:#dc4c5b;"><div class="num" id="it-matem-amprosa">0</div><div class="lbl">➗ Matem/AMPROSA</div><span class="it-group">Grupo B</span></div>
+    </div>
+    <div class="it-choice-heading"><strong id="it-elecciones-cruce-titulo">Tecnología elegida por idioma</strong></div>
+    <div class="table-wrap it-elecciones-cruce">
+      <table aria-labelledby="it-elecciones-cruce-titulo">
+        <thead><tr>
+          <th scope="col">Idioma</th>
+          <th scope="col">Diseño Publicitario</th>
+          <th scope="col">Inglés Conversacional</th>
+          <th scope="col">Matem/<wbr>AMPROSA</th>
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row">Francés</th><td id="it-frances-diseno">0</td><td id="it-frances-conversacional">0</td><td id="it-frances-matem">0</td></tr>
+          <tr><th scope="row">Inglés</th><td id="it-ingles-diseno">0</td><td id="it-ingles-conversacional-cruce">0</td><td id="it-ingles-matem">0</td></tr>
+        </tbody>
+      </table>
     </div>
     <div class="table-wrap"><table style="font-size:12.5px;">
       <thead><tr><th>#</th><th>Estudiante</th><th>Cédula</th><th>Sección</th><th>Idioma</th><th>Tecnología</th><th style="text-align:center;" title="Marcar cuando el estudiante entregue la boleta">📄 Boleta</th><th>Número de boleta</th><th>Condición <span id="it-anio-destino"></span></th></tr></thead>
@@ -19158,6 +19180,17 @@ function itStats(lista=itListaVisible()){
   document.getElementById("it-ingles-conversacional").textContent = lista.filter(e=>e.tecnologia==='Inglés Conversacional').length;
   document.getElementById("it-diseno-publicitario").textContent = lista.filter(e=>e.tecnologia==='Diseño Publicitario').length;
   document.getElementById("it-matem-amprosa").textContent = lista.filter(e=>e.tecnologia==='Matem/AMPROSA').length;
+  const cruces=[
+    ['Francés','Diseño Publicitario','it-frances-diseno'],
+    ['Francés','Inglés Conversacional','it-frances-conversacional'],
+    ['Francés','Matem/AMPROSA','it-frances-matem'],
+    ['Inglés','Diseño Publicitario','it-ingles-diseno'],
+    ['Inglés','Inglés Conversacional','it-ingles-conversacional-cruce'],
+    ['Inglés','Matem/AMPROSA','it-ingles-matem'],
+  ];
+  for(const [idioma,tecnologia,id] of cruces){
+    document.getElementById(id).textContent=lista.filter(e=>e.idioma===idioma && e.tecnologia===tecnologia).length;
+  }
   const filtro=document.getElementById("it-filtro-seccion")?.value||"";
   document.getElementById("it-resumen-alcance").textContent=filtro?`Sección ${filtro}`:'Todas las secciones';
 }
