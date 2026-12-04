@@ -11241,18 +11241,27 @@ function documentoEntregaNotas(listas,fecha){
         <tbody>${filas}</tbody>
       </table>
       <p class="total-notas">Total: ${rows.length} estudiante${rows.length===1?'':'s'}</p>
-      ${piePaginaMEP()}
+        </td></tr></tbody>
+      </table>
     </section>`;
   }).join('');
   return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
   <title>Entrega de notas - ${htmlSeguro(titulo)} - ${htmlSeguro(fecha)}</title>
   <style>
-    @page{size:letter portrait;margin:10mm 12mm}
+    @page{
+      size:letter portrait;margin:10mm 12mm 26mm;
+      @bottom-center{
+        content:"${MEP_PIE_LINEAS.join('\\A ')}";
+        white-space:pre;box-sizing:border-box;width:100%;height:16mm;margin:0 0 8mm;
+        background:#1F3864;color:#fff;text-align:center;vertical-align:middle;
+        font:bold 8pt/1.5 Arial,sans-serif;
+        print-color-adjust:exact;-webkit-print-color-adjust:exact;
+      }
+    }
     *{box-sizing:border-box}
     body{margin:0;color:#172b42;background:#fff;font:10.5pt Arial,sans-serif}
     .page-wrap{height:auto!important}
     .page-wrap>thead,.lista-notas thead{display:table-header-group;break-inside:avoid}
-    .page-wrap>tfoot{display:table-footer-group;break-inside:avoid}
     .lista-notas{width:100%;border-collapse:collapse;table-layout:fixed;font-size:10.5pt;line-height:1.1}
     .lista-notas tr{break-inside:avoid}
     .lista-notas th,.lista-notas td{border:1px solid #475569;padding:3px 7px;overflow-wrap:anywhere}
@@ -11261,7 +11270,6 @@ function documentoEntregaNotas(listas,fecha){
     .datos-notas div{display:flex;justify-content:space-between;gap:12px}
     .lista-notas td{height:7.3mm}
     .lista-notas td:first-child,.lista-notas th[scope]:first-child{text-align:center;white-space:nowrap;padding-inline:1px}
-    .print-page-footer{padding-block:6px!important}
     .lista-notas td:nth-child(2){font-weight:600}
     .total-notas{margin:8px 0;font-size:9pt}
     @media print{
@@ -23074,6 +23082,12 @@ function encabezadoMEP(titulo){
       <tbody><tr><td style="padding:0;border:0;vertical-align:top;">`;
 }
 
+const MEP_PIE_LINEAS=[
+  'San José Desamparados, 1km al sur del Multicentro Desamparados',
+  'Teléfono 2250-0590 / 2250-0614',
+  'lic.callefallas@mep.go.cr / www.mep.go.cr'
+];
+
 function piePaginaMEP(){
   // Pie MEP como <tfoot> de la tabla envolvente. Los navegadores repiten
   // <tfoot> en cada página impresa igual que hacen con <thead>. Con la
@@ -23085,9 +23099,7 @@ function piePaginaMEP(){
       <tfoot style="display:table-footer-group;">
         <tr><td style="padding:0;border:0;">
           <div class="print-page-footer" style="background:#1F3864;color:#fff;padding:10px 14px;font-family:Arial,sans-serif;text-align:center;font-size:10.5px;font-weight:bold;line-height:1.5;">
-            <div>San José Desamparados, 1km al sur del Multicentro Desamparados</div>
-            <div>Teléfono 2250-0590 / 2250-0614</div>
-            <div>lic.callefallas@mep.go.cr / www.mep.go.cr</div>
+            ${MEP_PIE_LINEAS.map(linea=>`<div>${linea}</div>`).join('')}
           </div>
         </td></tr>
       </tfoot>
