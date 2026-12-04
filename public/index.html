@@ -5293,7 +5293,7 @@ tr:hover td{background:#f8fafc;}
 <div class="modal-overlay" id="modal-formato-lista-estudiantes">
   <div class="modal" style="max-width:560px;">
     <h3>🖨️ Formato de lista</h3>
-    <p style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:12px;">Elegí una asignación para imprimir su grupo A o B. La lista también respeta la búsqueda de Estudiantes.</p>
+    <p style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:12px;">La lista respeta la búsqueda de Estudiantes. Si elegís una asignación con grupo A o B, se incluyen sus estudiantes.</p>
     <div class="form-grid">
       <div class="fg" style="grid-column:1/-1;"><label>Tipo de lista *</label>
         <select id="fle-tipo" onchange="actualizarFormatoListaEstudiantes()">
@@ -5302,15 +5302,22 @@ tr:hover td{background:#f8fafc;}
           <option value="entrega_tarea">Entrega de tarea</option>
           <option value="recepcion_tarea">Recepción de tarea</option>
           <option value="temas_examen">Entrega de temas de examen</option>
+          <option value="entrega_notas" hidden disabled>Entrega de notas</option>
         </select>
       </div>
-      <div class="fg" style="grid-column:1/-1;"><label for="fle-materia">Sección o asignación</label><select id="fle-materia"><option value="">Sección completa (según el filtro)</option></select></div>
+      <div id="fle-materia-campo" class="fg" style="grid-column:1/-1;"><label for="fle-materia">Sección o asignación</label><select id="fle-materia"><option value="">Sección completa (según el filtro)</option></select></div>
+      <div id="fle-notas-seccion-campo" class="fg" style="display:none;">
+        <label for="fle-notas-seccion">Sección *</label><select id="fle-notas-seccion"></select>
+      </div>
+      <div id="fle-notas-fecha-campo" class="fg" style="display:none;">
+        <label for="fle-notas-fecha">Fecha de entrega *</label><input type="date" id="fle-notas-fecha">
+      </div>
     </div>
     <div id="fle-detalle" style="display:none;margin-top:10px;padding:10px 12px;background:#eff6ff;border-radius:8px;font-size:12px;line-height:1.5;"></div>
     <div id="alert-fle" class="alert"></div>
     <div class="modal-actions">
       <button class="btn btn-outline" onclick="cerrarModal('modal-formato-lista-estudiantes')">Cancelar</button>
-      <button class="btn btn-primary" onclick="generarFormatoListaEstudiantes()">🖨️ Generar PDF</button>
+      <button class="btn btn-primary" id="fle-generar" onclick="generarFormatoListaEstudiantes()">🖨️ Generar PDF</button>
     </div>
   </div>
 </div>
@@ -11133,6 +11140,15 @@ async function abrirFormatosListaEstudiantes(){
   const modal=document.getElementById('modal-formato-lista-estudiantes');
   const tipo=document.getElementById('fle-tipo');
   tipo.value='general';
+  const entregaNotas=tipo.querySelector('option[value="entrega_notas"]');
+  entregaNotas.disabled=entregaNotas.hidden=!tieneAlgunRol('admin','auxiliar');
+  const filtro=document.getElementById('filtro-seccion-est');
+  const secciones=document.getElementById('fle-notas-seccion');
+  secciones.innerHTML='<option value="">— Seleccionar sección —</option>'+
+    [...(filtro?.options||[])].filter(o=>o.value).map(o=>
+      `<option value="${htmlSeguro(o.value)}">${htmlSeguro(o.textContent)}</option>`).join('');
+  secciones.value=filtro?.value||'';
+  document.getElementById('fle-notas-fecha').value=fechaHoyCR();
   document.getElementById('alert-fle').className='alert';
   formatosListaAsignaciones=[];
   try{
@@ -11151,19 +11167,26 @@ async function abrirFormatosListaEstudiantes(){
 
 function actualizarFormatoListaEstudiantes(){
   const tipo=document.getElementById('fle-tipo').value;
+  const esEntregaNotas=tipo==='entrega_notas';
+  document.getElementById('fle-materia-campo').style.display=esEntregaNotas?'none':'';
+  document.getElementById('fle-notas-seccion-campo').style.display=esEntregaNotas?'':'none';
+  document.getElementById('fle-notas-fecha-campo').style.display=esEntregaNotas?'':'none';
   const especial=tipo!=='general';
   const sel=document.getElementById('fle-materia');
   sel.options[0].textContent=especial?'— Seleccionar asignación —':'Sección completa (según el filtro)';
   if(especial&&!sel.value&&sel.options.length===2)sel.selectedIndex=1;
   const detalle=document.getElementById('fle-detalle');
   detalle.style.display=especial?'block':'none';
-  if(especial) detalle.innerHTML=tipo==='examen'
+  if(especial) detalle.innerHTML=esEntregaNotas
+    ? 'El PDF incluye la fecha seleccionada y un espacio junto a cada estudiante para que firme su padre, madre o persona encargada.'
+    : tipo==='examen'
     ? 'El PDF tendrá espacios para escribir la <strong>fecha</strong> y el <strong>profesor aplicador</strong>, además del nombre del docente que genera la lista, la materia, la sección y la firma de cada estudiante.'
     : 'El PDF tendrá un espacio para escribir la <strong>fecha</strong> y una columna amplia para la <strong>firma de cada estudiante</strong>.';
 }
 
 async function generarFormatoListaEstudiantes(){
   const tipo=document.getElementById('fle-tipo').value;
+  if(tipo==='entrega_notas') return imprimirListaEntregaNotas();
   const asignacionId=Number(document.getElementById('fle-materia').value);
   const asignacion=formatosListaAsignaciones.find(a=>Number(a.id)===asignacionId);
   if((tipo!=='general'||asignacionId)&&!asignacion){
@@ -11191,10 +11214,43 @@ async function generarFormatoListaEstudiantes(){
     <div><strong>Docente responsable:</strong> ${docente}</div>
     ${tipo==='examen'?`<div style="grid-column:1/-1;"><strong>Profesor(a) aplicador(a):</strong> ${linea}</div>`:''}
   </div>`;
-  const filas=rows.map((e,i)=>`<tr><td style="border:1px solid #64748b;padding:5px;text-align:center;width:28px;">${i+1}</td><td style="border:1px solid #64748b;padding:5px;font-weight:bold;">${htmlSeguro(nombreEstudianteLista(e))}</td><td style="border:1px solid #64748b;height:27px;width:205px;"></td></tr>`).join('');
-  const contenido=`<section class="pdf-page-block">${datos}<table style="width:100%;border-collapse:collapse;font-size:11px;"><thead><tr style="background:#eaf0f8;"><th style="border:1px solid #64748b;padding:5px;">#</th><th style="border:1px solid #64748b;padding:5px;text-align:left;">Apellidos y nombre</th><th style="border:1px solid #64748b;padding:5px;">Firma del estudiante</th></tr></thead><tbody>${filas}</tbody></table><div style="margin-top:14px;font-size:10.5px;color:#475569;">Total: ${rows.length} estudiante${rows.length===1?'':'s'}</div></section>`;
+  const contenido=formatoListaConFirma(rows,datos,'Firma del estudiante');
   cerrarModal('modal-formato-lista-estudiantes');
   await imprimirPDFMEP(titulo,contenido,`${tipo}_${asignacion.seccion_nombre}_${fechaHoyCR()}.pdf`);
+}
+
+function formatoListaConFirma(rows,datos,etiquetaFirma,desde=0,total=rows.length,firmaAmplia=false){
+  const espacioFirma=firmaAmplia?'height:30px;width:260px;':'height:27px;width:205px;';
+  const filas=rows.map((e,i)=>`<tr><td style="border:1px solid #64748b;padding:5px;text-align:center;width:28px;">${desde+i+1}</td><td style="border:1px solid #64748b;padding:5px;font-weight:bold;">${htmlSeguro(nombreEstudianteLista(e))}</td><td style="border:1px solid #64748b;${espacioFirma}"></td></tr>`).join('');
+  return `<section class="pdf-page-block">${datos}<table style="width:100%;border-collapse:collapse;font-size:11px;"><thead><tr style="background:#eaf0f8;"><th style="border:1px solid #64748b;padding:5px;">#</th><th style="border:1px solid #64748b;padding:5px;text-align:left;">Apellidos y nombre</th><th style="border:1px solid #64748b;padding:5px;">${etiquetaFirma}</th></tr></thead><tbody>${filas}</tbody></table><div style="margin-top:14px;font-size:10.5px;color:#475569;">Total: ${total} estudiante${total===1?'':'s'}</div></section>`;
+}
+
+async function imprimirListaEntregaNotas(){
+  if(!tieneAlgunRol('admin','auxiliar')) return;
+  const seccion=document.getElementById('fle-notas-seccion');
+  const fecha=document.getElementById('fle-notas-fecha');
+  if(!seccion.value){sa('alert-fle','Seleccioná una sección.','danger');return;}
+  if(!fecha.value||!fecha.checkValidity()){sa('alert-fle','Seleccioná una fecha de entrega válida.','danger');return;}
+  const seccionNombre=seccion.selectedOptions[0].textContent;
+  const fechaEntrega=fecha.value;
+  const btn=document.getElementById('fle-generar');
+  if(btn.disabled) return;
+  btn.disabled=true;
+  try{
+    const rows=await cargarFilasListaImpresion({seccion_id:seccion.value});
+    if(!rows.length){sa('alert-fle','No hay estudiantes con los filtros actuales.','danger');return;}
+    const datos=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:7px 20px;margin:2px 0 12px;font-size:11.5px;">
+      <div><strong>Sección:</strong> ${htmlSeguro(seccionNombre)}</div>
+      <div><strong>Fecha de entrega:</strong> ${htmlSeguro(fmtF(fechaEntrega))}</div>
+    </div>`;
+    const paginas=[];
+    for(let i=0;i<rows.length;i+=26){
+      paginas.push(formatoListaConFirma(rows.slice(i,i+26),datos,'Firma de recibido del padre, madre o persona encargada',i,rows.length,true));
+    }
+    cerrarModal('modal-formato-lista-estudiantes');
+    await imprimirPDFMEP('ENTREGA DE NOTAS',paginas.join(''),`entrega_notas_${seccionNombre}_${fechaEntrega}.pdf`,{bloquesPagina:true});
+  }catch(e){sa('alert-fle',e.message,'danger');}
+  finally{btn.disabled=false;}
 }
 
 async function cargarFilasListaImpresion(asignacion){
