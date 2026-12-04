@@ -11228,6 +11228,11 @@ function formatoListaConFirma(rows,datos,etiquetaFirma){
 
 function documentoEntregaNotas(listas,fecha){
   const titulo=listas.length===1?listas[0].seccion:'Todas las secciones';
+  const pieSvg=`<svg xmlns="http://www.w3.org/2000/svg" width="191.9mm" height="16mm" viewBox="0 0 192 16">
+    <rect width="192" height="16" fill="#1F3864"/>
+    <text x="96" y="5.1" text-anchor="middle" fill="#fff" font-family="Arial,sans-serif" font-size="2.8" font-weight="bold">${MEP_PIE_LINEAS.map((linea,i)=>`<tspan x="96" dy="${i?4:0}">${linea}</tspan>`).join('')}</text>
+  </svg>`;
+  const pieImpreso=`data:image/svg+xml;charset=utf-8,${encodeURIComponent(pieSvg)}`;
   const contenido=listas.map(({seccion,rows})=>{
     const filas=rows.map((e,i)=>`<tr><td>${i+1}</td><td>${htmlSeguro(nombreEstudianteLista(e))}</td><td></td></tr>`).join('');
     return `<section class="hoja-notas">
@@ -11251,11 +11256,9 @@ function documentoEntregaNotas(listas,fecha){
     @page{
       size:letter portrait;margin:10mm 12mm 26mm;
       @bottom-center{
-        content:"${MEP_PIE_LINEAS.join('\\A ')}";
-        white-space:pre;box-sizing:border-box;width:100%;height:16mm;margin:0 0 8mm;
-        background:#1F3864;color:#fff;text-align:center;vertical-align:middle;
-        font:bold 8pt/1.5 Arial,sans-serif;
-        print-color-adjust:exact;-webkit-print-color-adjust:exact;
+        content:url("${pieImpreso}");
+        box-sizing:border-box;width:100%;height:16mm;margin:0 0 8mm;
+        text-align:center;vertical-align:middle;font-size:0;line-height:0;
       }
     }
     *{box-sizing:border-box}
