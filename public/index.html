@@ -5307,7 +5307,7 @@ tr:hover td{background:#f8fafc;}
       </div>
       <div id="fle-materia-campo" class="fg" style="grid-column:1/-1;"><label for="fle-materia">Sección o asignación</label><select id="fle-materia"><option value="">Sección completa (según el filtro)</option></select></div>
       <div id="fle-notas-seccion-campo" class="fg" style="display:none;">
-        <label for="fle-notas-seccion">Sección *</label><select id="fle-notas-seccion"></select>
+        <label for="fle-notas-seccion">Sección para impresión individual</label><select id="fle-notas-seccion"></select>
       </div>
       <div id="fle-notas-fecha-campo" class="fg" style="display:none;">
         <label for="fle-notas-fecha">Fecha de entrega *</label><input type="date" id="fle-notas-fecha">
@@ -5317,6 +5317,7 @@ tr:hover td{background:#f8fafc;}
     <div id="alert-fle" class="alert"></div>
     <div class="modal-actions">
       <button class="btn btn-outline" onclick="cerrarModal('modal-formato-lista-estudiantes')">Cancelar</button>
+      <button class="btn btn-outline" type="button" id="fle-notas-todas" onclick="imprimirListaEntregaNotas(true)" style="display:none;">Imprimir todas las secciones</button>
       <button class="btn btn-primary" id="fle-generar" onclick="generarFormatoListaEstudiantes()">🖨️ Generar PDF</button>
     </div>
   </div>
@@ -11171,6 +11172,7 @@ function actualizarFormatoListaEstudiantes(){
   document.getElementById('fle-materia-campo').style.display=esEntregaNotas?'none':'';
   document.getElementById('fle-notas-seccion-campo').style.display=esEntregaNotas?'':'none';
   document.getElementById('fle-notas-fecha-campo').style.display=esEntregaNotas?'':'none';
+  document.getElementById('fle-notas-todas').style.display=esEntregaNotas&&tieneAlgunRol('admin','auxiliar')?'':'none';
   const especial=tipo!=='general';
   const sel=document.getElementById('fle-materia');
   sel.options[0].textContent=especial?'— Seleccionar asignación —':'Sección completa (según el filtro)';
@@ -11219,38 +11221,101 @@ async function generarFormatoListaEstudiantes(){
   await imprimirPDFMEP(titulo,contenido,`${tipo}_${asignacion.seccion_nombre}_${fechaHoyCR()}.pdf`);
 }
 
-function formatoListaConFirma(rows,datos,etiquetaFirma,desde=0,total=rows.length,firmaAmplia=false){
-  const espacioFirma=firmaAmplia?'height:30px;width:260px;':'height:27px;width:205px;';
-  const filas=rows.map((e,i)=>`<tr><td style="border:1px solid #64748b;padding:5px;text-align:center;width:28px;">${desde+i+1}</td><td style="border:1px solid #64748b;padding:5px;font-weight:bold;">${htmlSeguro(nombreEstudianteLista(e))}</td><td style="border:1px solid #64748b;${espacioFirma}"></td></tr>`).join('');
-  return `<section class="pdf-page-block">${datos}<table style="width:100%;border-collapse:collapse;font-size:11px;"><thead><tr style="background:#eaf0f8;"><th style="border:1px solid #64748b;padding:5px;">#</th><th style="border:1px solid #64748b;padding:5px;text-align:left;">Apellidos y nombre</th><th style="border:1px solid #64748b;padding:5px;">${etiquetaFirma}</th></tr></thead><tbody>${filas}</tbody></table><div style="margin-top:14px;font-size:10.5px;color:#475569;">Total: ${total} estudiante${total===1?'':'s'}</div></section>`;
+function formatoListaConFirma(rows,datos,etiquetaFirma){
+  const filas=rows.map((e,i)=>`<tr><td style="border:1px solid #64748b;padding:5px;text-align:center;width:28px;">${i+1}</td><td style="border:1px solid #64748b;padding:5px;font-weight:bold;">${htmlSeguro(nombreEstudianteLista(e))}</td><td style="border:1px solid #64748b;height:27px;width:205px;"></td></tr>`).join('');
+  return `<section class="pdf-page-block">${datos}<table style="width:100%;border-collapse:collapse;font-size:11px;"><thead><tr style="background:#eaf0f8;"><th style="border:1px solid #64748b;padding:5px;">#</th><th style="border:1px solid #64748b;padding:5px;text-align:left;">Apellidos y nombre</th><th style="border:1px solid #64748b;padding:5px;">${etiquetaFirma}</th></tr></thead><tbody>${filas}</tbody></table><div style="margin-top:14px;font-size:10.5px;color:#475569;">Total: ${rows.length} estudiante${rows.length===1?'':'s'}</div></section>`;
 }
 
-async function imprimirListaEntregaNotas(){
+function documentoEntregaNotas(listas,fecha){
+  const titulo=listas.length===1?listas[0].seccion:'Todas las secciones';
+  const contenido=listas.map(({seccion,rows})=>{
+    const filas=rows.map((e,i)=>`<tr><td>${i+1}</td><td>${htmlSeguro(nombreEstudianteLista(e))}</td><td></td></tr>`).join('');
+    return `<section class="hoja-notas">
+      ${encabezadoMEP('ENTREGA DE NOTAS')}
+      <table class="lista-notas">
+        <colgroup><col style="width:9mm"><col><col style="width:72mm"></colgroup>
+        <thead>
+          <tr><th colspan="3" class="datos-notas"><div><span>Sección: ${htmlSeguro(seccion)}</span><span>Fecha de entrega: ${htmlSeguro(fmtF(fecha))}</span></div></th></tr>
+          <tr><th scope="col">#</th><th scope="col">Apellidos y nombre</th><th scope="col">Firma de recibido del padre, madre o persona encargada</th></tr>
+        </thead>
+        <tbody>${filas}</tbody>
+      </table>
+      <p class="total-notas">Total: ${rows.length} estudiante${rows.length===1?'':'s'}</p>
+      ${piePaginaMEP()}
+    </section>`;
+  }).join('');
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
+  <title>Entrega de notas - ${htmlSeguro(titulo)} - ${htmlSeguro(fecha)}</title>
+  <style>
+    @page{size:letter portrait;margin:10mm 12mm}
+    *{box-sizing:border-box}
+    body{margin:0;color:#172b42;background:#fff;font:10.5pt Arial,sans-serif}
+    .page-wrap{height:auto!important}
+    .page-wrap>thead,.lista-notas thead{display:table-header-group;break-inside:avoid}
+    .page-wrap>tfoot{display:table-footer-group;break-inside:avoid}
+    .lista-notas{width:100%;border-collapse:collapse;table-layout:fixed;font-size:10.5pt;line-height:1.1}
+    .lista-notas tr{break-inside:avoid}
+    .lista-notas th,.lista-notas td{border:1px solid #475569;padding:3px 7px;overflow-wrap:anywhere}
+    .lista-notas th{background:#eaf0f8}
+    .lista-notas .datos-notas{border:0;background:#fff;text-align:left;padding:0 0 7px}
+    .datos-notas div{display:flex;justify-content:space-between;gap:12px}
+    .lista-notas td{height:7.3mm}
+    .lista-notas td:first-child,.lista-notas th[scope]:first-child{text-align:center;white-space:nowrap;padding-inline:1px}
+    .print-page-footer{padding-block:6px!important}
+    .lista-notas td:nth-child(2){font-weight:600}
+    .total-notas{margin:8px 0;font-size:9pt}
+    @media print{
+      body{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+      .hoja-notas+.hoja-notas{break-before:page}
+    }
+  </style></head><body>
+  ${contenido}
+  <script>window.addEventListener('load',()=>window.print());<\/script>
+  </body></html>`;
+}
+
+async function cargarTodasListasEntregaNotas(opciones){
+  const porSeccion=new Map(opciones.map(({value,textContent})=>[value,{seccion:textContent,rows:[]}]));
+  const estudiantes=ordenarEstudiantes(await api('/api/estudiantes')||[]);
+  for(const estudiante of estudiantes){
+    porSeccion.get(String(estudiante.seccion_id))?.rows.push(estudiante);
+  }
+  return [...porSeccion.values()].filter(lista=>lista.rows.length)
+    .sort((a,b)=>a.seccion.localeCompare(b.seccion,'es',{numeric:true}));
+}
+
+async function imprimirListaEntregaNotas(todas=false){
   if(!tieneAlgunRol('admin','auxiliar')) return;
   const seccion=document.getElementById('fle-notas-seccion');
   const fecha=document.getElementById('fle-notas-fecha');
-  if(!seccion.value){sa('alert-fle','Seleccioná una sección.','danger');return;}
+  if(!todas&&!seccion.value){sa('alert-fle','Seleccioná una sección.','danger');return;}
   if(!fecha.value||!fecha.checkValidity()){sa('alert-fle','Seleccioná una fecha de entrega válida.','danger');return;}
-  const seccionNombre=seccion.selectedOptions[0].textContent;
+  const seccionNombre=seccion.selectedOptions[0]?.textContent;
   const fechaEntrega=fecha.value;
   const btn=document.getElementById('fle-generar');
+  const btnTodas=document.getElementById('fle-notas-todas');
   if(btn.disabled) return;
+  const ventana=window.open('','_blank');
+  if(!ventana){sa('alert-fle','Permití las ventanas emergentes para imprimir la lista.','danger');return;}
+  ventana.document.body.textContent='Preparando lista…';
   btn.disabled=true;
+  btnTodas.disabled=true;
   try{
-    const rows=await cargarFilasListaImpresion({seccion_id:seccion.value});
-    if(!rows.length){sa('alert-fle','No hay estudiantes con los filtros actuales.','danger');return;}
-    const datos=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:7px 20px;margin:2px 0 12px;font-size:11.5px;">
-      <div><strong>Sección:</strong> ${htmlSeguro(seccionNombre)}</div>
-      <div><strong>Fecha de entrega:</strong> ${htmlSeguro(fmtF(fechaEntrega))}</div>
-    </div>`;
-    const paginas=[];
-    for(let i=0;i<rows.length;i+=26){
-      paginas.push(formatoListaConFirma(rows.slice(i,i+26),datos,'Firma de recibido del padre, madre o persona encargada',i,rows.length,true));
+    const listas=todas
+      ? await cargarTodasListasEntregaNotas([...seccion.options].filter(opcion=>opcion.value))
+      : [{seccion:seccionNombre,rows:await cargarFilasListaImpresion({seccion_id:seccion.value})}];
+    if(ventana.closed) return;
+    if(!listas.some(lista=>lista.rows.length)){
+      ventana.close();
+      sa('alert-fle',todas?'No hay estudiantes en las secciones disponibles.':'No hay estudiantes con los filtros actuales.','danger');
+      return;
     }
+    ventana.document.open();
+    ventana.document.write(documentoEntregaNotas(listas,fechaEntrega));
+    ventana.document.close();
     cerrarModal('modal-formato-lista-estudiantes');
-    await imprimirPDFMEP('ENTREGA DE NOTAS',paginas.join(''),`entrega_notas_${seccionNombre}_${fechaEntrega}.pdf`,{bloquesPagina:true});
-  }catch(e){sa('alert-fle',e.message,'danger');}
-  finally{btn.disabled=false;}
+  }catch(e){if(!ventana.closed) ventana.close();sa('alert-fle',e.message,'danger');}
+  finally{btn.disabled=false;btnTodas.disabled=false;}
 }
 
 async function cargarFilasListaImpresion(asignacion){
