@@ -424,7 +424,7 @@ router.get("/", requireAuth, async (req, res) => {
   if(!seccionId) return res.status(400).json({ error: "seccion_id requerido" });
 
   const celdas = await pool.query(`
-    SELECT h.id, h.dia, h.leccion, h.asignacion_id, h.materia_texto, h.aula,
+    SELECT h.id, h.dia, h.leccion, h.asignacion_id, h.materia_texto, h.aula,a.subgrupo,
       m.nombre AS materia_nombre,
       u.nombre AS prof_nombre, u.primer_apellido AS prof_ap1, u.segundo_apellido AS prof_ap2
     FROM horarios h

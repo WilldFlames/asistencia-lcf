@@ -2677,6 +2677,7 @@ tr:hover td{background:#f8fafc;}
         <button class="btn btn-purple btn-sm" id="hor-btn-docentes" onclick="horVerDocentes()" style="display:none;">👥 Horarios docentes</button>
         <button class="btn btn-outline btn-sm" id="hor-btn-secciones" onclick="horVolverSecciones()" style="display:none;">← Horarios de secciones</button>
         <button class="btn btn-success btn-sm" onclick="horImprimir()" id="hor-btn-imprimir" style="display:none;">🖨️ Imprimir</button>
+        <button class="btn btn-outline btn-sm" onclick="horAbrirImpresionMultiple()" id="hor-btn-imprimir-varios" style="display:none;">Imprimir varios</button>
         <button class="btn btn-primary btn-sm" onclick="horGuardar()" id="hor-btn-guardar" style="display:none;">💾 Guardar Horario</button>
         <button class="btn btn-outline btn-sm" onclick="horDescargarPlantilla()" id="hor-btn-plantilla" style="display:none;">📥 Plantilla Excel</button>
         <button class="btn btn-info btn-sm" onclick="document.getElementById('hor-archivo-importar').click()" id="hor-btn-importar" style="display:none;">📤 Importar Excel</button>
@@ -2706,6 +2707,20 @@ tr:hover td{background:#f8fafc;}
   </div>
 </div>
 
+<dialog id="hor-modal-impresion" style="position:fixed;inset:0;margin:auto;width:min(520px,94vw);padding:18px;border:1px solid var(--border);border-radius:var(--r);color:var(--text);">
+  <h2 style="font-size:17px;margin-bottom:12px;">Imprimir varios horarios</h2>
+  <div class="fg">
+    <label for="hor-impresion-tipo">Tipo de horario</label>
+    <select id="hor-impresion-tipo" onchange="horCargarOpcionesImpresion()"></select>
+  </div>
+  <label style="display:block;margin-bottom:6px;"><input type="checkbox" id="hor-impresion-todos" onchange="horMarcarTodosImpresion(this.checked)"> Seleccionar todos</label>
+  <div id="hor-impresion-lista" onchange="horActualizarSeleccionImpresion()" style="max-height:45vh;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:6px 10px;"></div>
+  <p id="hor-impresion-estado" role="status" style="margin:8px 0;font-size:12px;color:var(--muted);"></p>
+  <div style="display:flex;justify-content:flex-end;gap:8px;">
+    <button type="button" class="btn btn-outline btn-sm" onclick="this.closest('dialog').close()">Cerrar</button>
+    <button type="button" class="btn btn-success btn-sm" id="hor-impresion-confirmar" onclick="horImprimirVarios()">Imprimir selección</button>
+  </div>
+</dialog>
 <div class="modal-overlay" id="modal-hor-bloque">
   <div class="modal" style="max-width:620px">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
@@ -19345,10 +19360,10 @@ async function horCargarLecciones(anio){
   horLeccionesAnio=a;
 }
 
-function horSeparadorDespues(leccion){
+function horSeparadorDespues(leccion,lecciones=horLecciones){
   const tipo=HOR_TIPOS_SEPARADOR[leccion.n];
   if(!tipo) return null;
-  const siguiente=horLecciones.find(x=>x.n===Number(leccion.n)+1);
+  const siguiente=lecciones.find(x=>x.n===Number(leccion.n)+1);
   return {...tipo,inicio:leccion.fin,fin:siguiente?.ini||leccion.fin};
 }
 
@@ -19368,6 +19383,7 @@ function horControlesModo(modo){
   document.getElementById('hor-btn-mi').style.display=esDocenteH&&modo!=='mio'?'':'none';
   document.getElementById('hor-btn-aulas').style.display=institucional&&modo!=='aulas'?'':'none';
   document.getElementById('hor-btn-docentes').style.display=institucional&&modo!=='docente-admin'?'':'none';
+  document.getElementById('hor-btn-imprimir-varios').style.display=institucional||seccion?'':'none';
   document.getElementById('hor-btn-secciones').style.display=ME.rol==='admin'&&!seccion?'':'none';
   document.getElementById('hor-btn-borrar-anio').style.display=ME.rol==='admin'?'':'none';
   document.getElementById('hor-btn-plantilla').style.display=ME.rol==='admin'?'':'none';
@@ -19510,12 +19526,7 @@ async function horCargarSeccion(){
     ? `👤 Profesor(a) guía: ${nombrePersona(g)}` : '';
     guiaLabel.style.display = g ? '' : 'none';
     // Mapa celdas: "dia-leccion" → ARRAY de celdas (pueden ser varias por celda, ej: Hogar+Industriales)
-    const mapa = {};
-    (r.celdas||[]).forEach(c => {
-      const k = `${c.dia}-${c.leccion}`;
-      if(!mapa[k]) mapa[k] = [];
-      mapa[k].push(c);
-    });
+    const mapa = horMapaSeccion(r.celdas, !esAdminH);
     wrap.innerHTML = horRenderGrid(mapa, esAdminH);
     document.getElementById('hor-btn-guardar').style.display = esAdminH ? '' : 'none';
     document.getElementById('hor-btn-imprimir').style.display = '';
@@ -19629,14 +19640,14 @@ function horClaseMateria(nombre){
   return `hor-materia hor-materia-${horColorMateria(nombre)}`;
 }
 
-function horRenderGrid(mapa, editable,editarBloques=false){
+function horRenderGrid(mapa, editable,editarBloques=false,lecciones=horLecciones){
   const diaHoy = new Date(new Date().toLocaleString('en-US',{timeZone:'America/Costa_Rica'})).getDay();
   let html = '<table class="hor-table"><colgroup><col class="hor-col-num"><col class="hor-col-time">' +
     HOR_DIAS.slice(1).map(()=>'<col class="hor-col-day">').join('') +
     '</colgroup><thead><tr><th>#</th><th>HORA</th>' +
     HOR_DIAS.slice(1).map((d,i)=>`<th data-dia="${i+1}" class="${diaHoy===i+1?'hor-today':''}">${d}</th>`).join('') +
     '</tr></thead><tbody>';
-  for(const lec of horLecciones){
+  for(const lec of lecciones){
     html += `<tr class="hor-lesson-row"><td class="hor-lesson-index"><span class="hor-lesson-badge">${lec.n}</span></td>` +
       `<td class="hor-time"><strong>${lec.ini}</strong>${lec.fin}</td>`;
     for(let dia=1; dia<=5; dia++){
@@ -19690,7 +19701,7 @@ function horRenderGrid(mapa, editable,editarBloques=false){
       }
     }
     html += '</tr>';
-    const sep = horSeparadorDespues(lec);
+    const sep = horSeparadorDespues(lec,lecciones);
     if(sep){
       html += `<tr class="hor-break-row ${sep.tipo==='almuerzo'?'hor-lunch':''}"><td colspan="7"><div class="hor-break-band"><span>${sep.icono}</span><span>${sep.etiqueta}</span><span class="hor-break-time">${sep.inicio} – ${sep.fin}</span></div></td></tr>`;
     }
@@ -19775,6 +19786,23 @@ function horMapaDocente(r){
     const k=`${b.dia}-${b.leccion}`;if(!mapa[k])mapa[k]=[];
     mapa[k].push({id:b.id,es_bloque:true,tipo:b.tipo,detalle:b.detalle,aula:b.lugar});
   });
+  return mapa;
+}
+
+function horMapaSeccion(celdas=[], agrupar=true){
+  const mapa={}, vistas=new Map();
+  for(const c of celdas){
+    const k=`${c.dia}-${c.leccion}`;
+    if(!agrupar){(mapa[k]??=[]).push(c);continue;}
+    const clave=JSON.stringify([k,c.materia_nombre||c.materia_texto,
+      c.prof_nombre,c.prof_ap1,c.prof_ap2,horAulaEtiqueta(c.aula)]);
+    if(!vistas.has(clave)) vistas.set(clave,{k,c,grupos:new Set()});
+    vistas.get(clave).grupos.add(c.subgrupo||'');
+  }
+  for(const {k,c,grupos} of vistas.values()){
+    const grupo=grupos.size===1?c.subgrupo:'';
+    (mapa[k]??=[]).push(grupo&&c.materia_nombre?{...c,materia_nombre:`${c.materia_nombre} [${grupo}]`}:c);
+  }
   return mapa;
 }
 
@@ -19987,33 +20015,48 @@ function horImprimir(){
   let grid;
   const filas = document.querySelectorAll('.hor-fila');
   if(esHorarioDocente){
-    grid=horResumenHtml(horResumenActual||{})+horRenderGrid(horMapaDocenteActual,false);
+    grid=horRenderGrid(horMapaDocenteActual,false);
   } else if(filas.length){
-    const mapa = {};
+    const celdas = [];
     filas.forEach(fila=>{
       const s = fila.querySelector('.hor-celda');
       if(!s || !s.value) return;
       const a = horAsigsSeccion.find(x=>String(x.id)===String(s.value));
       if(a){
         const aulaInp = fila.querySelector('.hor-aula');
-        const k = `${fila.dataset.dia}-${fila.dataset.leccion}`;
-        if(!mapa[k]) mapa[k] = [];
-        mapa[k].push({
-          materia_nombre: a.materia_nombre + (a.subgrupo?` [${a.subgrupo}]`:''),
-          prof_ap1: a.prof_ap1, prof_nombre: a.prof_nombre,
+        celdas.push({
+          dia:fila.dataset.dia,leccion:fila.dataset.leccion,materia_nombre:a.materia_nombre,subgrupo:a.subgrupo,
+          prof_ap1:a.prof_ap1,prof_ap2:a.prof_ap2,prof_nombre:a.prof_nombre,
           aula: aulaInp && aulaInp.value !== '' ? aulaInp.value : null
         });
       }
     });
-    grid = horRenderGrid(mapa, false);
+    grid = horRenderGrid(horMapaSeccion(celdas), false);
   } else {
-    grid = document.getElementById('hor-grid-wrap').innerHTML;
+    grid = document.querySelector('#hor-grid-wrap .hor-table')?.outerHTML||'';
   }
   const w = window.open('','_blank');
   if(!w){ sa('alert-horario','Permití las ventanas emergentes para imprimir el horario.','danger'); return; }
-  w.document.write(`<!DOCTYPE html><html><head><title>Horario ${secNombre} ${anio}</title>
+  const meta=esHorarioDocente
+    ? `<span>DOCENTE: ${htmlSeguro(horDocenteNombreActual||nombrePersona(ME))}</span><span>TOTAL DE LECCIONES: ${Number(horResumenActual?.lecciones)||0}</span>`
+    : `<span>SECCIÓN: ${htmlSeguro(secNombre)}</span><span>PROFESOR GUÍA: ${htmlSeguro(guia||'—')}</span>`;
+  horDocumentoImpresion(w,anio,[horPaginaImpresion(anio,meta,grid,esHorarioDocente?horResumenActual:null)]);
+}
+
+function horPaginaImpresion(anio,meta,grid,resumen){
+  return `<section class="hor-hoja"><div class="hor-documento">
+    <h1>CURSO LECTIVO ${htmlSeguro(anio)}</h1>
+    <div class="meta">${meta}</div>
+    ${resumen?horResumenHtml(resumen):''}
+    ${grid}
+  </div></section>`;
+}
+
+function horDocumentoImpresion(w,anio,paginas){
+  w.document.open();
+  w.document.write(`<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Horarios ${htmlSeguro(anio)}</title>
     <style>
-      @page{size:${esHorarioDocente?'letter landscape':'landscape'};margin:8mm;}
+      @page{size:letter landscape;margin:5mm;}
       body{font-family:Arial,sans-serif;font-size:10px;margin:0;color:#172554;}
       h1{text-align:center;font-size:16px;margin:0 0 10px;}
       .meta{display:flex;justify-content:space-between;gap:30px;font-size:11px;font-weight:bold;margin-bottom:10px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;}
@@ -20028,33 +20071,29 @@ function horImprimir(){
       .hor-break-row td{background:#e8eef6!important;padding:2px!important}.hor-break-band{display:flex;justify-content:center;gap:7px;font-size:8px;font-weight:bold}.hor-break-time{font-weight:normal;color:#475569}.hor-lunch td{background:#e7f5ec!important}
       .hor-empty{color:#cbd5e1}
       .hor-summary{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin-bottom:7px}.hor-summary-item{text-align:center;border:1px solid #cbd5e1;padding:4px}.hor-summary-item strong{display:block;font-size:13px}.hor-summary-item span{font-size:7px;text-transform:uppercase}
-      .hor-impresion-docente{width:263mm;margin:0 auto;print-color-adjust:exact;-webkit-print-color-adjust:exact}
-      .hor-impresion-docente h1{margin-bottom:5px}
-      .hor-impresion-docente .meta{margin-bottom:5px;padding:4px 8px}
-      .hor-impresion-docente .hor-summary{margin-bottom:6px}
-      .hor-impresion-docente .hor-summary-item{padding:2px}
-      .hor-impresion-docente .hor-table th,.hor-impresion-docente .hor-table td{padding:2px 3px;overflow-wrap:anywhere}
-      .hor-impresion-docente .hor-lesson-row{height:12.7mm}
-      .hor-impresion-docente .hor-time strong{display:inline;margin-right:3px}
-      .hor-impresion-docente .hor-time strong::after{content:" –";font-weight:normal}
-      .hor-impresion-docente .hor-class-card{padding:0;line-height:1.14}
-      .hor-impresion-docente .hor-subject{font-size:10.5px}
-      .hor-impresion-docente .hor-teacher,.hor-impresion-docente .hor-room{font-size:9px}
-      .hor-impresion-docente .hor-room{margin-top:0}
-      @media print{button{display:none}}
+      .hor-hoja{width:269mm;margin:0 auto;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+      h1{margin-bottom:5px}.meta{margin-bottom:5px;padding:4px 8px}
+      .hor-summary{margin-bottom:6px}.hor-summary-item{padding:2px}
+      .hor-table th,.hor-table td{padding:2px 3px;overflow-wrap:anywhere}
+      .hor-lesson-row{height:var(--hor-alto-fila,13mm)}
+      .hor-time strong{display:inline;margin-right:3px}
+      .hor-time strong::after{content:" –";font-weight:normal}
+      .hor-class-card{padding:0;line-height:1.14}
+      .hor-subject{font-size:12px}
+      .hor-teacher,.hor-room{font-size:10.5px}
+      .hor-room{margin-top:0}
+      @media print{.hor-hoja:not(:last-of-type){break-after:page}}
     <\/style></head><body>
-    <main${esHorarioDocente?' class="hor-impresion-docente"':''}>
-    <h1>CURSO LECTIVO ${anio}</h1>
-      <div class="meta">${esHorarioDocente
-        ? `<span>DOCENTE: ${htmlSeguro(horDocenteNombreActual||nombrePersona(ME))}</span><span>TOTAL DE LECCIONES: ${Number(horResumenActual?.lecciones)||0}</span>`
-        : `<span>SECCIÓN: ${htmlSeguro(secNombre)}</span><span>PROFESOR GUÍA: ${htmlSeguro(guia)}</span>`}</div>
-    ${grid}
-    </main>
+    ${paginas.join('')}
     <script>window.onload=()=>{
-      const hoja=document.querySelector('.hor-impresion-docente');
-      if(hoja){
-        // Carta horizontal con márgenes de 8 mm y espacio para el redondeo de las filas.
-        const altoImprimible=(215.9-16-3)*96/25.4;
+      // Carta horizontal con márgenes de 5 mm y espacio para el redondeo de filas.
+      const altoImprimible=(215.9-10-3)*96/25.4;
+      for(const hoja of document.querySelectorAll('.hor-documento')){
+        const altoInicial=hoja.getBoundingClientRect().height;
+        if(altoInicial>altoImprimible){
+          const filas=hoja.querySelectorAll('.hor-lesson-row').length;
+          if(filas) hoja.style.setProperty('--hor-alto-fila',Math.max(8,13-(altoInicial-altoImprimible)*25.4/96/filas)+'mm');
+        }
         let escala=1;
         for(let intento=0;intento<4;intento++){
           const alto=hoja.getBoundingClientRect().height;
@@ -20066,6 +20105,95 @@ function horImprimir(){
       window.print();
     };<\/script></body></html>`);
   w.document.close();
+}
+
+function horAbrirImpresionMultiple(){
+  const tipo=document.getElementById('hor-impresion-tipo');
+  const puedeDocentes=tieneAlgunRol('admin','secretaria','bibliotecologa','comite_tecnico_asesor');
+  tipo.innerHTML='<option value="secciones">Secciones de estudiantes</option>'+
+    (puedeDocentes?'<option value="docentes">Docentes</option>':'');
+  tipo.value=puedeDocentes&&horModo==='docente-admin'?'docentes':'secciones';
+  document.getElementById('hor-modal-impresion').showModal();
+  horCargarOpcionesImpresion();
+}
+
+function horActualizarSeleccionImpresion(){
+  const lista=document.getElementById('hor-impresion-lista');
+  const total=lista.querySelectorAll('input').length;
+  const seleccion=lista.querySelectorAll('input:checked').length;
+  const todos=document.getElementById('hor-impresion-todos');
+  todos.disabled=!total;
+  todos.checked=total>0&&seleccion===total;
+  todos.indeterminate=seleccion>0&&seleccion<total;
+  document.getElementById('hor-impresion-confirmar').disabled=!seleccion;
+  document.getElementById('hor-impresion-estado').textContent=total
+    ? `${seleccion} de ${total} seleccionados. Se imprimen los horarios guardados.` : '';
+}
+
+function horMarcarTodosImpresion(marcar){
+  document.querySelectorAll('#hor-impresion-lista input').forEach(input=>{input.checked=marcar;});
+  horActualizarSeleccionImpresion();
+}
+
+async function horCargarOpcionesImpresion(){
+  const tipo=document.getElementById('hor-impresion-tipo');
+  const lista=document.getElementById('hor-impresion-lista');
+  const estado=document.getElementById('hor-impresion-estado');
+  const anio=document.getElementById('hor-anio').value||ANIO_LECTIVO_ACTIVO;
+  const docentes=tipo.value==='docentes';
+  tipo.disabled=true;
+  lista.innerHTML='';
+  horActualizarSeleccionImpresion();
+  estado.textContent='Cargando horarios disponibles…';
+  try{
+    const opciones=docentes
+      ? await api(`/api/horarios/docentes?anio=${anio}`)
+      : await api(`/api/admin/secciones?anio=${anio}`).catch(()=>{
+          if(Number(anio)===Number(ANIO_LECTIVO_ACTIVO)) return allSecciones||[];
+          throw new Error('No se pudo obtener la lista de secciones del año seleccionado.');
+        });
+    lista.innerHTML=opciones.map(item=>`<label style="display:block;padding:5px 0;"><input type="checkbox" value="${Number(item.id)}"> <span>${htmlSeguro(docentes?nombrePersona(item):item.nombre)}</span></label>`).join('');
+    horActualizarSeleccionImpresion();
+    if(!opciones.length) estado.textContent='No hay horarios disponibles.';
+  }catch(e){estado.textContent=e.message;}
+  finally{tipo.disabled=false;}
+}
+
+async function horImprimirVarios(){
+  const seleccion=[...document.querySelectorAll('#hor-impresion-lista input:checked')];
+  if(!seleccion.length) return;
+  const modal=document.getElementById('hor-modal-impresion');
+  const btn=document.getElementById('hor-impresion-confirmar');
+  const tipo=document.getElementById('hor-impresion-tipo');
+  const estado=document.getElementById('hor-impresion-estado');
+  const anio=document.getElementById('hor-anio').value||ANIO_LECTIVO_ACTIVO;
+  const docentes=tipo.value==='docentes';
+  const w=window.open('','_blank');
+  if(!w){estado.textContent='Permití las ventanas emergentes para imprimir los horarios.';return;}
+  w.document.body.textContent='Preparando horarios…';
+  btn.disabled=true;
+  modal.close();
+  const paginas=[];
+  try{
+    const lecciones=await api(`/api/horarios/lecciones?anio=${anio}`);
+    for(let i=0;i<seleccion.length;i+=6){
+      const lote=await Promise.all(seleccion.slice(i,i+6).map(async input=>{
+        const id=Number(input.value);
+        const nombre=input.nextElementSibling.textContent;
+        const r=await api(docentes?`/api/horarios/docente/${id}?anio=${anio}`:`/api/horarios/?seccion_id=${id}&anio=${anio}`);
+        const mapa=docentes?horMapaDocente(r):horMapaSeccion(r.celdas);
+        const meta=docentes
+          ? `<span>DOCENTE: ${htmlSeguro(nombre)}</span>`
+          : `<span>SECCIÓN: ${htmlSeguro(nombre)}</span><span>PROFESOR GUÍA: ${htmlSeguro(nombrePersona(r.guia))}</span>`;
+        return horPaginaImpresion(anio,meta,horRenderGrid(mapa,false,false,lecciones),docentes?r.resumen:null);
+      }));
+      paginas.push(...lote);
+    }
+    if(!w.closed) horDocumentoImpresion(w,anio,paginas);
+  }catch(e){
+    if(!w.closed) w.close();
+    sa('alert-horario',e.message,'danger');
+  }finally{horActualizarSeleccionImpresion();}
 }
 
 // ════════════════════════════════════
@@ -21940,6 +22068,21 @@ async function guardarMat1(){
   }
 }
 
+function matNotaAsistenciaPDF(){
+  return `<div style="margin:8px 0;padding:6px 8px;border:1px solid #cbd5e1;font-size:11px;line-height:1.35;text-align:left;">
+    <p style="margin:0 0 4px;"><strong>REAC, artículo 154, inciso e)</strong><br>
+      «Ausencias injustificadas a actividades debidamente convocadas y no reguladas en los artículos 36° y 37° de este reglamento.»</p>
+    <p style="margin:0;"><strong>Nota sobre la asistencia</strong><br>
+      La asistencia a todas las asignaturas es obligatoria. Si se registra una ausencia injustificada en Guía, Fortalecimiento Matemático u Orientación, el sistema genera una boleta de 10 puntos de conducta. La justificación debe presentarse por escrito dentro de los tres días hábiles siguientes a la reincorporación del estudiante. Una vez registrada la justificación, el sistema elimina automáticamente la boleta asociada.</p>
+  </div>`;
+}
+
+function matOpcionesPDF(nombre,cedula){
+  return {paginacionMatricula:`<div style="margin:0 0 9px;padding:5px 7px;border-bottom:1px solid #94a3b8;">
+    <strong>Estudiante:</strong> ${nombre} &nbsp; <strong>Cédula:</strong> ${cedula}
+  </div>`};
+}
+
 async function imprimirFichaMatricula(datos){
   const nivelNum=datos.nivel_matricula;
   const nivelNom=NIVELES_MAT[nivelNum]||"";
@@ -21957,9 +22100,10 @@ async function imprimirFichaMatricula(datos){
   const hoy=new Date();
   const tipoLabel={regular:"Estudiante regular",prematricula:"Estudiante de primer ingreso",nuevo:"Estudiante de primer ingreso"}[datos.tipo_ingreso]||"";
   const contenidoHTML=`
-  <div style="font-size:12px;line-height:1.65;">
-    <h2 style="text-align:center;font-size:14px;font-weight:bold;margin:16px 0;border-bottom:2px solid #374151;padding-bottom:6px;">DATOS DEL ESTUDIANTE</h2>
-    <table style="width:100%;border-collapse:collapse;margin-bottom:14px;">
+  <div class="mat-pdf-firmable" style="font-size:11.5px;line-height:1.35;">
+    <div>
+    <h2 style="text-align:center;font-size:14px;font-weight:bold;margin:4px 0 7px;border-bottom:2px solid #374151;padding-bottom:4px;">DATOS DEL ESTUDIANTE</h2>
+    <table style="width:100%;border-collapse:collapse;margin-bottom:7px;">
       <tr><td style="padding:3px 6px;width:50%;"><strong>Nombre:</strong> ${pdfTexto(nombrePersona(datos))}</td>
           <td style="padding:3px 6px;"><strong>Sexo:</strong> ${datos.sexo==="F"?"Femenino":datos.sexo==="M"?"Masculino":"—"}</td></tr>
       <tr><td style="padding:3px 6px;"><strong>Cédula:</strong> ${pdfTexto(datos.cedula)}</td>
@@ -21974,13 +22118,14 @@ async function imprimirFichaMatricula(datos){
           <td style="padding:3px 6px;"><strong>Medicamento:</strong> ${pdfTexto(datos.medicamento)}</td></tr>
       <tr><td colspan="2" style="padding:3px 6px;"><strong>Tels. emergencia:</strong> ${pdfTexto(datos.telefonos_emergencia)}</td></tr>
     </table>
-    <div style="padding:6px;background:#f8fafc;border-radius:4px;margin-bottom:14px;">
+    <div style="padding:6px;background:#f8fafc;border-radius:4px;margin-bottom:8px;">
       <strong>Nivel 2027:</strong> ${pdfTexto(nivelNom)} — ${pdfTexto(ciclo)} &nbsp;|&nbsp; <strong>Tipo:</strong> ${pdfTexto(tipoLabel)}
       <br/><strong>Persona funcionaria que realiza la matrícula:</strong> ${pdfTexto(auxNom)} · ${pdfTexto(cargoFuncionario)}
     </div>
+    </div>
     ${encs.map((e,i)=>`
-    <div class="reporte-materia">
-      <h2 style="font-size:13px;font-weight:bold;margin:14px 0 6px;border-bottom:1px solid #ccc;padding-bottom:4px;">ENCARGADO ${i===0?"PRINCIPAL":"#"+(i+1)}</h2>
+    <div class="reporte-materia" style="padding:6px 8px;margin-bottom:7px;">
+      <h2 style="font-size:12px;font-weight:bold;margin:0 0 4px;border-bottom:1px solid #ccc;padding-bottom:3px;">ENCARGADO ${i===0?"PRINCIPAL":"#"+(i+1)}</h2>
       <table style="width:100%;border-collapse:collapse;">
         <tr><td style="padding:2px 6px;width:33%;"><strong>Parentesco:</strong> ${pdfTexto(e.parentesco)}</td>
             <td style="padding:2px 6px;width:33%;"><strong>Cédula:</strong> ${pdfTexto(e.cedula)}</td>
@@ -21993,7 +22138,9 @@ async function imprimirFichaMatricula(datos){
             <td colspan="2" style="padding:2px 6px;"><strong>Trabajo:</strong> ${pdfTexto(e.lugar_trabajo)}</td></tr>
       </table>
     </div>`).join("")}
-    <div class="reporte-materia" style="display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:30px;">
+    <div data-mat-firmas>
+    ${matNotaAsistenciaPDF()}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:40px 8px 0;">
       <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;">
         <div>${pdfTexto(nombrePersona(enc1)," ")}</div><div>Firma del encargado</div>
         <div>Fecha: ${hoy.getDate()}/${hoy.getMonth()+1}/${hoy.getFullYear()}</div>
@@ -22003,9 +22150,10 @@ async function imprimirFichaMatricula(datos){
         <div>Cédula: ${pdfTexto(auxCed)} &nbsp; Fecha: ${hoy.getDate()}/${hoy.getMonth()+1}/${hoy.getFullYear()}</div>
       </div>
     </div>
-    <p style="text-align:center;margin:20px 0 0;"><strong><u>NO SE ADMITEN CAMBIOS DE SECCIÓN PARA EL PERÍODO LECTIVO 2027.</u></strong></p>
+    <p style="text-align:center;margin:8px 0 0;"><strong><u>NO SE ADMITEN CAMBIOS DE SECCIÓN PARA EL PERÍODO LECTIVO 2027.</u></strong></p>
+    </div>
   </div>`;
-  await imprimirPDFMEP("FICHA DE MATRÍCULA 2027", contenidoHTML, `ficha_matricula_${datos.cedula||"estudiante"}.pdf`);
+  await imprimirPDFMEP("FICHA DE MATRÍCULA 2027", contenidoHTML, `ficha_matricula_${datos.cedula||"estudiante"}.pdf`,matOpcionesPDF(pdfTexto(nombrePersona(datos)),pdfTexto(datos.cedula)));
 }
 
 async function imprimirCompromiso(){
@@ -22027,7 +22175,7 @@ async function imprimirCompromiso(){
   }catch{}
 
   const contenidoHTML=`
-  <div style="font-size:12px;line-height:1.75;text-align:justify;">
+  <div class="mat-pdf-firmable" style="font-size:12px;line-height:1.55;text-align:justify;">
     <p>Yo <strong>${encNom}</strong>, cédula <strong>${encCed}</strong>,
     teléfono <strong>${encTel}</strong>, Representante legal del estudiante
     <strong>${nombre}</strong>, cédula <strong>${cedEst}</strong>,
@@ -22050,11 +22198,13 @@ async function imprimirCompromiso(){
 
     <p>Declaro que he leído tanto el REAC como Normativa y asumo las responsabilidades que indica tanto compromiso de matrícula como las leyes que se citan en este documento, por lo tanto, no puedo alegar desconocimiento de esta ley.</p>
 
-    <p style="text-align:center;margin:18px 0;"><strong><u>NO SE ADMITEN CAMBIOS DE SECCIÓN PARA EL PERÍODO LECTIVO 2027.</u></strong></p>
+    <div data-mat-firmas>
+    <p style="text-align:center;margin:8px 0;"><strong><u>NO SE ADMITEN CAMBIOS DE SECCIÓN PARA EL PERÍODO LECTIVO 2027.</u></strong></p>
+    ${matNotaAsistenciaPDF()}
 
     <p>Firmo conforme en el Liceo de Calle Fallas &nbsp;&nbsp;&nbsp; día _______ mes _________________ 2027</p>
 
-    <div class="reporte-materia" style="display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:50px;">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:40px 0 0;">
       <div style="text-align:center;">
         <div style="border-top:1px solid #374151;padding-top:8px;">
           <div style="font-weight:bold;">${encNom}</div>
@@ -22070,8 +22220,9 @@ async function imprimirCompromiso(){
         <div>${pdfTexto(cargoFuncionario)}</div>
       </div>
     </div>
+    </div>
   </div>`;
-  await imprimirPDFMEP("DECLARACIÓN DE COMPROMISO DE MATRÍCULA · PERIODO LECTIVO 2027", contenidoHTML, `compromiso_matricula_${d.cedula||"estudiante"}.pdf`);
+  await imprimirPDFMEP("DECLARACIÓN DE COMPROMISO DE MATRÍCULA · PERIODO LECTIVO 2027", contenidoHTML, `compromiso_matricula_${d.cedula||"estudiante"}.pdf`,matOpcionesPDF(nombre,cedEst));
 }
 
 async function imprimirAutorizacionImagen(){
@@ -22083,7 +22234,7 @@ async function imprimirAutorizacionImagen(){
   const estudiante=pdfTexto(nombrePersona(d));
   const encargado=pdfTexto(nombrePersona(enc1));
   const contenidoHTML=`
-  <div style="font-size:13px;line-height:1.8;text-align:justify;">
+  <div class="mat-pdf-firmable" style="font-size:13px;line-height:1.65;text-align:justify;">
     <p>Yo, <strong>${encargado}</strong>, portador(a) de la cédula de identidad
     <strong>${pdfTexto(enc1.cedula)}</strong>, en calidad de encargado(a) legal del estudiante
     <strong>${estudiante}</strong>, cédula <strong>${pdfTexto(d.cedula)}</strong>, matriculado(a) en el nivel
@@ -22101,7 +22252,9 @@ async function imprimirAutorizacionImagen(){
 
     <p>La persona encargada podrá comunicar por escrito a la institución cualquier cambio posterior en esta decisión.</p>
 
-    <div class="reporte-materia" style="margin-top:55px;display:grid;grid-template-columns:1fr 1fr;gap:45px;">
+    <div data-mat-firmas>
+    ${matNotaAsistenciaPDF()}
+    <div style="padding:40px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:45px;">
       <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;">
         <div>${encargado}</div>
         <div>Nombre y firma del encargado(a) legal</div>
@@ -22114,8 +22267,9 @@ async function imprimirAutorizacionImagen(){
         <div style="margin-top:8px;">Teléfono del encargado: ${pdfTexto(enc1.telefono||enc1.celular,"________________")}</div>
       </div>
     </div>
+    </div>
   </div>`;
-  await imprimirPDFMEP("AUTORIZACIÓN PARA EL USO DE IMAGEN", contenidoHTML, `autorizacion_imagen_${d.cedula||"estudiante"}.pdf`);
+  await imprimirPDFMEP("AUTORIZACIÓN PARA EL USO DE IMAGEN", contenidoHTML, `autorizacion_imagen_${d.cedula||"estudiante"}.pdf`,matOpcionesPDF(estudiante,pdfTexto(d.cedula)));
 }
 
 function mostrarFormBeca(){
@@ -22201,26 +22355,37 @@ async function imprimirFormBeca(resultado,datos){
   const auxNom=pdfTexto(nombrePersona(ME));
   const anio=Number(datos.anio)||matAnio;
   const formatoIngreso=valor=>Number(valor||0).toLocaleString('es-CR',{maximumFractionDigits:2});
-  const integrantes=(datos.integrantes||[]).map((p,i)=>`<tr><td>${i+1}</td><td>${pdfTexto(p.nombre)}</td><td>${pdfTexto(p.identificacion)}</td><td>${pdfTexto(p.parentesco)}</td><td>${pdfTexto(p.edad)}</td><td>${pdfTexto(p.ocupacion)}</td><td>₡${formatoIngreso(p.ingreso)}</td></tr>`).join('');
+  const integrantes=(datos.integrantes||[]).map((p,i)=>`<tr><td>${i+1}</td><td>${pdfTexto(p.nombre)}</td><td>${pdfTexto(p.identificacion)}</td><td>${pdfTexto(p.parentesco)}</td><td>${pdfTexto(p.edad)}</td><td>${pdfTexto(p.ocupacion)}</td><td>₡${formatoIngreso(p.ingreso)}</td></tr>`);
+  const tablasFamilia=[];
+  for(let i=0;i<integrantes.length;i+=8){
+    tablasFamilia.push(`<table class="tabla-reporte" style="width:100%;table-layout:fixed;">
+      <thead><tr><th style="width:5%;">#</th><th style="width:22%;">Nombre completo</th><th>Identificación</th><th>Parentesco</th><th style="width:8%;">Edad</th><th>Ocupación</th><th>Ingreso mensual</th></tr></thead>
+      <tbody>${integrantes.slice(i,i+8).join('')}</tbody></table>`);
+  }
   const contenidoHTML=`
-  <div style="font-size:12px;line-height:1.7;">
+  <div class="mat-pdf-firmable" style="font-size:12px;line-height:1.5;">
+    <div>
     <h3 style="text-align:center;font-size:13px;margin:10px 0;">SOLICITUD DE BENEFICIO DE COMEDOR – ${anio} · Liceo de Calle Fallas</h3>
     <p><strong>ESTUDIANTE:</strong> ${nombre} &nbsp; Cédula: ${cedEst} &nbsp; Nivel: ${pdfTexto(nivelNom)}</p>
     <p><strong>ENCARGADO:</strong> ${pdfTexto(nombrePersona(enc1)," ")} — Cédula: ${pdfTexto(enc1.cedula)} — Tel: ${pdfTexto(enc1.telefono)} — ${pdfTexto(enc1.parentesco," ")}</p>
     <p><strong>FAMILIA:</strong> Personas: ${pdfTexto(datos.personas_hogar)} &nbsp; Vivienda: ${pdfTexto(datos.tipo_vivienda)} &nbsp; Vive con: ${pdfTexto(datos.vive_con)}</p>
-    ${integrantes?`<table class="tabla-reporte"><thead><tr><th>#</th><th>Nombre completo</th><th>Identificación</th><th>Parentesco</th><th>Edad</th><th>Ocupación</th><th>Ingreso mensual</th></tr></thead><tbody>${integrantes}</tbody></table>`:''}
+    </div>
+    ${tablasFamilia.join('')}
     <p><strong>ECONÓMICO:</strong> Ingreso total: ₡${formatoIngreso(datos.ingreso_mensual)} &nbsp; Avancemos: ${datos.recibe_avancemos?`Sí · ₡${formatoIngreso(datos.monto_avancemos)}`:"No"} &nbsp; Otros: ${pdfTexto(datos.otros_ingresos)}</p>
     <p><strong>MOTIVO:</strong> ${pdfTexto(datos.motivos)}</p>
+    <div data-mat-firmas>
     <p>Declaro bajo juramento que la información es verídica.</p>
-    <div style="margin-top:16px;border-top:2px solid #374151;padding-top:10px;background:#f8fafc;padding:10px;border-radius:4px;">
+    <div style="margin-top:8px;border-top:2px solid #374151;background:#f8fafc;padding:7px;border-radius:4px;">
       <strong>USO INTERNO:</strong> Per cápita: ₡${Math.round(resultado.percapita).toLocaleString()} — ${pdfTexto(resultado.clasificacion)} — ${resultado.resolucion==="aprobado"?"APROBADO":"PENDIENTE"}
     </div>
-    <div class="reporte-materia" style="display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:45px;">
+    ${matNotaAsistenciaPDF()}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:40px 0 0;">
       <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;"><div>Firma del encargado</div></div>
       <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;"><div>${auxNom}</div><div>Sello: ___________</div></div>
     </div>
+    </div>
   </div>`;
-  await imprimirPDFMEP(`FORMULARIO PARA SOLICITUD DE BECA DE COMEDOR ${anio}`, contenidoHTML, `solicitud_beca_comedor_${document.getElementById("mat-cedula").value||"estudiante"}.pdf`);
+  await imprimirPDFMEP(`FORMULARIO PARA SOLICITUD DE BECA DE COMEDOR ${anio}`, contenidoHTML, `solicitud_beca_comedor_${document.getElementById("mat-cedula").value||"estudiante"}.pdf`,matOpcionesPDF(nombre,cedEst));
 }
 
 async function guardarAdecuacion(){
@@ -22253,19 +22418,24 @@ async function imprimirAdecuacion(motivo){
   const auxNom=pdfTexto(nombrePersona(ME));
   const hoy=new Date();
   const contenidoHTML=`
-  <div style="font-size:13px;line-height:1.7;">
+  <div class="mat-pdf-firmable" style="font-size:13px;line-height:1.65;">
+    <div>
     <p>Fecha: ${hoy.getDate()}/${hoy.getMonth()+1}/${hoy.getFullYear()}</p>
     <p>Estudiante: <strong>${nombre}</strong> &nbsp; Cédula: <strong>${cedEst}</strong></p>
     <p>Encargado(a): <strong>${pdfTexto(nombrePersona(enc1)," ")}</strong> &nbsp; Tel: ${pdfTexto(enc1.telefono)}</p>
+    </div>
     <p><strong>Motivo:</strong><br/>${pdfTexto(motivo)}</p>
     <p><strong>Antecedentes:</strong><br/>${pdfTexto(document.getElementById("adec-antecedentes").value,"N/A")}</p>
+    <div data-mat-firmas>
     <p>Se solicita valoración para determinar necesidad de adecuación curricular, conforme a los lineamientos del MEP.</p>
-    <div class="reporte-materia" style="display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:55px;">
+    ${matNotaAsistenciaPDF()}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:40px 0 0;">
       <div style="border-top:1px solid #374151;padding-top:8px;"><div>Firma del solicitante: _______________</div><div>${pdfTexto(nombrePersona(enc1)," ")}</div></div>
       <div style="border-top:1px solid #374151;padding-top:8px;"><div>Recibido por: ${auxNom}</div><div>Fecha: ${hoy.getDate()}/${hoy.getMonth()+1}/${hoy.getFullYear()}</div></div>
     </div>
+    </div>
   </div>`;
-  await imprimirPDFMEP("SOLICITUD DE VALORACIÓN DE ADECUACIÓN CURRICULAR", contenidoHTML, `solicitud_valoracion_${document.getElementById("mat-cedula").value||"estudiante"}.pdf`);
+  await imprimirPDFMEP("SOLICITUD DE VALORACIÓN DE ADECUACIÓN CURRICULAR", contenidoHTML, `solicitud_valoracion_${document.getElementById("mat-cedula").value||"estudiante"}.pdf`,matOpcionesPDF(nombre,cedEst));
 }
 
 let matFinalizando=false;
@@ -23557,6 +23727,42 @@ async function eiGenerar(){
   }catch(e){sa('alert-expediente-integral',e.message,'danger');}finally{btn.disabled=false;btn.textContent='📄 Generar expediente integral';}
 }
 
+function matPaginarDocumentoPDF(wrap,altoMaximo,identificacion){
+  const origen=wrap.querySelector('.mat-pdf-firmable');
+  if(!origen) return [];
+  const elementos=[...origen.children];
+  const paginas=[];
+  const nuevaPagina=()=>{
+    const pagina=origen.cloneNode(false);
+    // Contiene los márgenes verticales de los párrafos dentro de lo que se captura.
+    pagina.style.display='flow-root';
+    if(paginas.length) pagina.insertAdjacentHTML('afterbegin',identificacion);
+    origen.parentElement.appendChild(pagina);
+    paginas.push(pagina);
+    return pagina;
+  };
+  const cabe=pagina=>pagina.getBoundingClientRect().height<=altoMaximo;
+  let pagina=nuevaPagina(), cantidad=0;
+  for(const elemento of elementos){
+    pagina.appendChild(elemento);
+    if(cantidad && !cabe(pagina)){
+      const anterior=elemento.previousElementSibling;
+      const anteriorPagina=pagina;
+      pagina=nuevaPagina();
+      pagina.appendChild(elemento);
+      // Si el último bloque pasa a otra hoja, acompáñelo con el bloque anterior cuando quepan juntos.
+      if(elemento.hasAttribute('data-mat-firmas')&&cantidad>1){
+        pagina.insertBefore(anterior,elemento);
+        if(!cabe(pagina)) anteriorPagina.appendChild(anterior);
+      }
+      cantidad=0;
+    }
+    cantidad++;
+  }
+  origen.remove();
+  return paginas;
+}
+
 async function imprimirPDFMEP(titulo, contenidoHTML, nombreArchivo, opciones={}){
   // 1. Construir el HTML del contenedor con encabezado + contenido
   const encabezadoHTML = `
@@ -23608,7 +23814,7 @@ async function imprimirPDFMEP(titulo, contenidoHTML, nombreArchivo, opciones={})
     // 4. Capturar el contenido como una tira continua. No usamos la
     // paginación automática de html2pdf: esa era la que dibujaba contenido
     // debajo del pie y omitía el encabezado en páginas alternas.
-    const contentCanvas = await html2canvas(wrap, {
+    const contentCanvas = opciones.paginacionMatricula ? null : await html2canvas(wrap, {
       scale: 2, useCORS: true, backgroundColor: '#fff', logging: false,
       windowWidth: 680
     });
@@ -23669,9 +23875,9 @@ async function imprimirPDFMEP(titulo, contenidoHTML, nombreArchivo, opciones={})
     const altoContenidoMm = contenidoFinY - contenidoY;
     if(altoContenidoMm <= 20) throw new Error('El encabezado o pie excede el espacio de la hoja.');
 
-    const pxPorMm = contentCanvas.width / anchoContenido;
+    const pxPorMm = (contentCanvas?.width||0) / anchoContenido;
     const maxAltoPx = Math.max(100, Math.floor(altoContenidoMm * pxPorMm));
-    const ctxContenido = contentCanvas.getContext('2d', { willReadFrequently:true });
+    const ctxContenido = contentCanvas?.getContext('2d', { willReadFrequently:true });
 
     // Busca una franja blanca cercana al final de la hoja. Así el corte cae
     // entre renglones o tarjetas y no atraviesa letras. Los bordes verticales
@@ -23708,8 +23914,10 @@ async function imprimirPDFMEP(titulo, contenidoHTML, nombreArchivo, opciones={})
     }
 
     const paginas=[];
-    if(opciones.bloquesPagina){
-      const bloques=[...wrap.querySelectorAll('.pdf-page-block')];
+    if(opciones.bloquesPagina||opciones.paginacionMatricula){
+      const bloques=opciones.paginacionMatricula
+        ? matPaginarDocumentoPDF(wrap,Math.floor(altoContenidoMm*wrap.clientWidth/anchoContenido)-3,opciones.paginacionMatricula)
+        : [...wrap.querySelectorAll('.pdf-page-block')];
       for(const bloque of bloques){
         const vector=opciones.dibujarAreaVectorial&&bloque.querySelector('[data-area-vectorial]');
         let areaVectorial;
@@ -23730,7 +23938,10 @@ async function imprimirPDFMEP(titulo, contenidoHTML, nombreArchivo, opciones={})
       if(!cortes.length)cortes.push([0,Math.max(1,contentCanvas.height)]);
       cortes.forEach(([inicioPx,finPx])=>{const altoPx=Math.max(1,finPx-inicioPx),canvas=document.createElement('canvas');canvas.width=contentCanvas.width;canvas.height=altoPx;const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(contentCanvas,0,inicioPx,contentCanvas.width,altoPx,0,0,contentCanvas.width,altoPx);paginas.push({canvas,ajustar:false});});
     }
-    if(!paginas.length)paginas.push({canvas:contentCanvas,ajustar:false});
+    if(!paginas.length){
+      if(!contentCanvas) throw new Error('El documento de matrícula está vacío.');
+      paginas.push({canvas:contentCanvas,ajustar:false});
+    }
 
     paginas.forEach(({canvas:paginaCanvas,ajustar,areaVectorial},indice)=>{
       if(indice>0) pdf.addPage('letter','portrait');
@@ -23756,7 +23967,7 @@ async function imprimirPDFMEP(titulo, contenidoHTML, nombreArchivo, opciones={})
     });
 
     // Liberar memoria antes de abrir el archivo en una pestaña nueva.
-    contentCanvas.width=1; contentCanvas.height=1;
+    if(contentCanvas){contentCanvas.width=1;contentCanvas.height=1;}
     headerCanvas.width=1; headerCanvas.height=1;
     footerCanvas.width=1; footerCanvas.height=1;
 
