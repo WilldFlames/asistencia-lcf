@@ -21738,26 +21738,30 @@ async function imprimirCartaHorarioMatricula(estudianteId, anio=matAnio, automat
 
       <p style="margin:3px 0;"><strong>Estimado padre, madre o persona encargada:</strong></p>
       <p style="margin:3px 0;text-align:justify;">Reciba un cordial saludo. Nos complace darle la bienvenida al <strong>Curso Lectivo ${anio}</strong> y agradecerle la confianza depositada en nuestra institución.</p>
-      <p style="margin:3px 0;">Por este medio le informamos que el estudiante:</p>
       <div style="display:grid;grid-template-columns:2.2fr 1fr;gap:6px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:5px;padding:4px 7px;margin:4px 0;">
         <div><strong>Nombre:</strong> ${nombreEst}</div><div><strong>Sección asignada:</strong> ${seccion}</div>
         ${Number(estudiante.nivel)>=10?`<div><strong>Idioma:</strong> ${pdfTexto(estudiante.idioma)}</div><div><strong>Tecnología:</strong> ${pdfTexto(estudiante.tecnologia)}</div>`:''}
       </div>
-      <p style="margin:3px 0;text-align:justify;">tendrá el horario de clases que se detalla a continuación. Le recomendamos conservar este documento y revisar junto con el estudiante los días, horarios y asignaturas correspondientes, con el fin de facilitar su organización desde el inicio del curso lectivo.</p>
+      <p style="margin:3px 0;text-align:justify;">Conserve este documento y revise con el estudiante los días, horas y asignaturas de su horario.</p>
       ${!(r.celdas||[]).length?'<p><strong>Horario pendiente de publicación.</strong></p>':''}
       <div style="display:flex;justify-content:space-between;gap:10px;margin:5px 0 3px;">
         <strong>Horario de clases</strong><div><strong>Docente guía:</strong> ${guia}</div>
       </div>
       <div data-area-vectorial style="height:${celdas.length?530:445}px;"></div>
 
-      <p style="margin:5px 0 2px;text-align:justify;">Agradecemos su apoyo y acompañamiento permanente en el proceso educativo. Esperamos que este nuevo año esté lleno de aprendizajes, crecimiento y experiencias positivas para nuestros estudiantes.</p>
       <div style="background:#fff7ed;border-left:3px solid #f59e0b;padding:3px 6px;margin:3px 0;text-align:justify;"><strong>Nota aclaratoria:</strong> Durante las primeras semanas del curso lectivo, el horario podría estar sujeto a ajustes. Cualquier modificación será informada oportunamente a las familias y personas encargadas.</div>
-      ${Number(anio)===2027?`<div style="margin:6px 0;text-align:center;font-size:10.5px;"><strong><u>NO SE ADMITEN CAMBIOS DE SECCIÓN PARA EL PERÍODO LECTIVO 2027.</u></strong></div>`:''}
-      <div style="margin:5px auto 7px;padding:6px 12px;max-width:420px;text-align:center;border:1px solid #93c5fd;border-radius:12px;background:linear-gradient(135deg,#eff6ff,#ecfdf5);color:#12395b;box-shadow:0 2px 7px rgba(18,57,91,.10);">
-        <div style="font-size:13px;font-weight:bold;letter-spacing:.2px;">✨ ¡Bienvenidos al Curso Lectivo ${anio}! ✨</div>
-        <div style="font-size:8.5px;margin-top:1px;color:#475569;">Un nuevo año para aprender, crecer y compartir.</div>
+      ${Number(anio)===2027?`<div style="margin:4px 0;text-align:center;font-size:10.5px;"><strong><u>NO SE ADMITEN CAMBIOS DE SECCIÓN PARA EL PERÍODO LECTIVO 2027.</u></strong></div>`:''}
+      ${matNotaAsistenciaPDF()}
+      <div data-mat-recibido>
+        <p style="margin:0;"><strong>Constancia de recibido.</strong> Confirmo que recibí el horario y que se me informó sobre el inciso y las notas anteriores.</p>
+        <div style="display:grid;grid-template-columns:1.35fr 1.35fr .8fr .65fr;gap:12px;align-items:end;padding-top:33px;">
+          <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;">Nombre de la persona encargada</div>
+          <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;">Firma de la persona encargada</div>
+          <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;">Cédula</div>
+          <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;">Fecha</div>
+        </div>
       </div>
-      <div style="width:245px;margin-left:auto;text-align:center;border-top:1px solid #374151;padding-top:2px;">Atentamente,<br><strong>${director}</strong><br>Dirección · Liceo de Calle Fallas</div>
+      <p style="margin:4px 0 0;text-align:right;"><strong>${director}</strong> · Dirección del Liceo de Calle Fallas</p>
     </div>`;
     await imprimirPDFMEP(`BIENVENIDA Y HORARIO DE CLASES · CURSO LECTIVO ${anio}`,contenidoHTML,
       `carta_horario_${estudiante.cedula||estudianteId}_${anio}.pdf`,{
@@ -22378,7 +22382,6 @@ async function imprimirFormBeca(resultado,datos){
     <div style="margin-top:8px;border-top:2px solid #374151;background:#f8fafc;padding:7px;border-radius:4px;">
       <strong>USO INTERNO:</strong> Per cápita: ₡${Math.round(resultado.percapita).toLocaleString()} — ${pdfTexto(resultado.clasificacion)} — ${resultado.resolucion==="aprobado"?"APROBADO":"PENDIENTE"}
     </div>
-    ${matNotaAsistenciaPDF()}
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:40px 0 0;">
       <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;"><div>Firma del encargado</div></div>
       <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;"><div>${auxNom}</div><div>Sello: ___________</div></div>
@@ -22428,7 +22431,6 @@ async function imprimirAdecuacion(motivo){
     <p><strong>Antecedentes:</strong><br/>${pdfTexto(document.getElementById("adec-antecedentes").value,"N/A")}</p>
     <div data-mat-firmas>
     <p>Se solicita valoración para determinar necesidad de adecuación curricular, conforme a los lineamientos del MEP.</p>
-    ${matNotaAsistenciaPDF()}
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:40px 0 0;">
       <div style="border-top:1px solid #374151;padding-top:8px;"><div>Firma del solicitante: _______________</div><div>${pdfTexto(nombrePersona(enc1)," ")}</div></div>
       <div style="border-top:1px solid #374151;padding-top:8px;"><div>Recibido por: ${auxNom}</div><div>Fecha: ${hoy.getDate()}/${hoy.getMonth()+1}/${hoy.getFullYear()}</div></div>
