@@ -19320,6 +19320,7 @@ let horBloquesDocente = [];
 let horBloqueEditando = 0;
 let horDocenteNombreActual = '';
 let horResumenActual = null;
+let horMapaDocenteActual = {};
 let horAulasActual = {aulas:[],celdas:[]};
 let horDiaAulas = 1;
 const HOR_DIAS = ['','LUNES','MARTES','MIÉRCOLES','JUEVES','VIERNES'];
@@ -19758,9 +19759,17 @@ function horResumenHtml(r={}){
 
 function horMapaDocente(r){
   const mapa={};
+  const clases=new Map();
   (r.celdas||[]).forEach(c=>{
-    const k=`${c.dia}-${c.leccion}`;if(!mapa[k])mapa[k]=[];
-    mapa[k].push({materia_nombre:c.materia_nombre,detalle_secundario:`Sección ${c.seccion_nombre}`,aula:c.aula});
+    const k=`${c.dia}-${c.leccion}`;
+    const clave=JSON.stringify([k,c.seccion_nombre,c.materia_nombre]);
+    if(!clases.has(clave)) clases.set(clave,{k,c,aulas:new Set()});
+    const aula=horAulaEtiqueta(c.aula);
+    if(aula) clases.get(clave).aulas.add(aula);
+  });
+  clases.forEach(({k,c,aulas})=>{
+    if(!mapa[k])mapa[k]=[];
+    mapa[k].push({materia_nombre:c.materia_nombre,detalle_secundario:`Sección ${c.seccion_nombre}`,aula:[...aulas].join(' / ')});
   });
   (r.bloques||[]).forEach(b=>{
     const k=`${b.dia}-${b.leccion}`;if(!mapa[k])mapa[k]=[];
@@ -19771,9 +19780,10 @@ function horMapaDocente(r){
 
 function horRenderHorarioDocente(r,titulo){
   horResumenActual=r.resumen||{};
+  horMapaDocenteActual=horMapaDocente(r);
   document.getElementById('hor-grid-wrap').innerHTML=
     `<div style="padding:12px 12px 4px;font-size:13px;font-weight:bold;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><span>👤 ${htmlSeguro(titulo)}</span>${horModo==='docente-admin'&&ME.rol==='admin'?'<small style="color:var(--muted);font-weight:normal">Seleccione un espacio libre para agregar Club, C. Departamento, CTA o C. Académica.</small>':''}</div>`+
-    horResumenHtml(r.resumen)+horRenderGrid(horMapaDocente(r),false,horModo==='docente-admin'&&ME.rol==='admin');
+    horResumenHtml(r.resumen)+horRenderGrid(horMapaDocenteActual,false,horModo==='docente-admin'&&ME.rol==='admin');
   document.getElementById('hor-btn-imprimir').style.display='';
 }
 
@@ -19864,6 +19874,7 @@ async function horVerMiHorario(){
   horModo='mio';horControlesModo('mio');
   const anio=document.getElementById('hor-anio').value||ANIO_LECTIVO_ACTIVO;
   document.getElementById('hor-btn-guardar').style.display='none';
+  document.getElementById('hor-btn-imprimir').style.display='none';
   document.getElementById('hor-guia-label').style.display='none';
   horDocenteNombreActual=nombrePersona(ME);
   try{
@@ -19907,6 +19918,7 @@ async function horCargarDocenteAdmin(){
   const profesorId=Number(document.getElementById('hor-docente').value)||0;
   const anio=document.getElementById('hor-anio').value||ANIO_LECTIVO_ACTIVO;
   horCancelarBloque();
+  document.getElementById('hor-btn-imprimir').style.display='none';
   if(!profesorId){document.getElementById('modal-hor-bloque')?.classList.remove('show');return;}
   try{
     const r=await api(`/api/horarios/docente/${profesorId}?anio=${anio}`);
@@ -19974,7 +19986,9 @@ function horImprimir(){
   // actualiza al cambiar el select, así que no sirve regexear el innerHTML).
   let grid;
   const filas = document.querySelectorAll('.hor-fila');
-  if(filas.length){
+  if(esHorarioDocente){
+    grid=horResumenHtml(horResumenActual||{})+horRenderGrid(horMapaDocenteActual,false);
+  } else if(filas.length){
     const mapa = {};
     filas.forEach(fila=>{
       const s = fila.querySelector('.hor-celda');
@@ -19996,9 +20010,10 @@ function horImprimir(){
     grid = document.getElementById('hor-grid-wrap').innerHTML;
   }
   const w = window.open('','_blank');
+  if(!w){ sa('alert-horario','Permití las ventanas emergentes para imprimir el horario.','danger'); return; }
   w.document.write(`<!DOCTYPE html><html><head><title>Horario ${secNombre} ${anio}</title>
     <style>
-      @page{size:landscape;margin:8mm;}
+      @page{size:${esHorarioDocente?'letter landscape':'landscape'};margin:8mm;}
       body{font-family:Arial,sans-serif;font-size:10px;margin:0;color:#172554;}
       h1{text-align:center;font-size:16px;margin:0 0 10px;}
       .meta{display:flex;justify-content:space-between;gap:30px;font-size:11px;font-weight:bold;margin-bottom:10px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:7px;}
@@ -20013,14 +20028,43 @@ function horImprimir(){
       .hor-break-row td{background:#e8eef6!important;padding:2px!important}.hor-break-band{display:flex;justify-content:center;gap:7px;font-size:8px;font-weight:bold}.hor-break-time{font-weight:normal;color:#475569}.hor-lunch td{background:#e7f5ec!important}
       .hor-empty{color:#cbd5e1}
       .hor-summary{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin-bottom:7px}.hor-summary-item{text-align:center;border:1px solid #cbd5e1;padding:4px}.hor-summary-item strong{display:block;font-size:13px}.hor-summary-item span{font-size:7px;text-transform:uppercase}
+      .hor-impresion-docente{width:263mm;margin:0 auto;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+      .hor-impresion-docente h1{margin-bottom:5px}
+      .hor-impresion-docente .meta{margin-bottom:5px;padding:4px 8px}
+      .hor-impresion-docente .hor-summary{margin-bottom:6px}
+      .hor-impresion-docente .hor-summary-item{padding:2px}
+      .hor-impresion-docente .hor-table th,.hor-impresion-docente .hor-table td{padding:2px 3px;overflow-wrap:anywhere}
+      .hor-impresion-docente .hor-lesson-row{height:12.7mm}
+      .hor-impresion-docente .hor-time strong{display:inline;margin-right:3px}
+      .hor-impresion-docente .hor-time strong::after{content:" –";font-weight:normal}
+      .hor-impresion-docente .hor-class-card{padding:0;line-height:1.14}
+      .hor-impresion-docente .hor-subject{font-size:10.5px}
+      .hor-impresion-docente .hor-teacher,.hor-impresion-docente .hor-room{font-size:9px}
+      .hor-impresion-docente .hor-room{margin-top:0}
       @media print{button{display:none}}
     <\/style></head><body>
+    <main${esHorarioDocente?' class="hor-impresion-docente"':''}>
     <h1>CURSO LECTIVO ${anio}</h1>
       <div class="meta">${esHorarioDocente
         ? `<span>DOCENTE: ${htmlSeguro(horDocenteNombreActual||nombrePersona(ME))}</span><span>TOTAL DE LECCIONES: ${Number(horResumenActual?.lecciones)||0}</span>`
         : `<span>SECCIÓN: ${htmlSeguro(secNombre)}</span><span>PROFESOR GUÍA: ${htmlSeguro(guia)}</span>`}</div>
     ${grid}
-    <script>window.onload=()=>window.print();<\/script></body></html>`);
+    </main>
+    <script>window.onload=()=>{
+      const hoja=document.querySelector('.hor-impresion-docente');
+      if(hoja){
+        // Carta horizontal con márgenes de 8 mm y espacio para el redondeo de las filas.
+        const altoImprimible=(215.9-16-3)*96/25.4;
+        let escala=1;
+        for(let intento=0;intento<4;intento++){
+          const alto=hoja.getBoundingClientRect().height;
+          if(alto<=altoImprimible) break;
+          escala*=altoImprimible/alto;
+          hoja.style.zoom=escala;
+        }
+      }
+      window.print();
+    };<\/script></body></html>`);
   w.document.close();
 }
 
