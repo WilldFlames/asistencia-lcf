@@ -222,7 +222,7 @@ router.get("/cedula/:cedula", canAccess, async (req, res) => {
   // Archivo puede consultarse por cédula desde Matrícula.
   const r = await pool.query(`
     SELECT e.*, s.nombre AS seccion_nombre,s.nivel AS nivel_actual,ma.seccion_id AS matricula_seccion_id,
-      ma.destino_borrador,it.condicion AS condicion_idioma_tecnologia,
+      ma.destino_borrador,ma.firmante_autorizado,it.condicion AS condicion_idioma_tecnologia,
       COALESCE(ma.convocatoria,false) AS convocatoria,
       COALESCE(ma.repitente,false) AS repitente,
       ma.convocatoria_estado, ma.nivel_solicitado, ma.nivel_origen,
@@ -301,6 +301,23 @@ router.post("/guardar", canAccess, async (req, res) => {
   if(!String(principales[0].cedula||"").trim() || !String(principales[0].primer_apellido||"").trim())
     return res.status(400).json({ error:"El encargado principal debe tener cédula, nombre y primer apellido." });
 
+  const autorizados = Array.isArray(encargados)
+    ? encargados.filter(e => e?.es_autorizado_matricula === true)
+    : [];
+  const autorizado = autorizados[0];
+  if(autorizados.length > 1 || autorizado?.es_principal === true)
+    return res.status(400).json({error:"Seleccioná solo un encargado adicional como autorizado para firmar."});
+  if(autorizado && (!String(autorizado.cedula||"").trim() ||
+    !String(autorizado.nombre||"").trim() || !String(autorizado.primer_apellido||"").trim() ||
+    encargadosValidos.some(e=>e!==autorizado && String(e.cedula||"").trim()===String(autorizado.cedula).trim())))
+    return res.status(400).json({error:"El encargado autorizado debe tener cédula propia, nombre y primer apellido."});
+  const firmante = autorizado ? {
+    cedula:String(autorizado.cedula).trim(), nombre:String(autorizado.nombre).trim(),
+    primer_apellido:String(autorizado.primer_apellido).trim(), segundo_apellido:autorizado.segundo_apellido||null,
+    parentesco:autorizado.parentesco||null, telefono:autorizado.telefono||null, celular:autorizado.celular||null,
+  } : null;
+  const actualizarFirmante = encargadosValidos.some(e=>Object.hasOwn(e,"es_autorizado_matricula"));
+
   const uid = req.session.usuario.id;
   
   // Verificar que las columnas nuevas existen (pueden no existir en DB antigua)
@@ -359,43 +376,43 @@ router.post("/guardar", canAccess, async (req, res) => {
     estId = r.rows[0].id;
   }
 
-  // Guardar encargados
-  if(encargadosValidos.length){
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("DELETE FROM encargados WHERE estudiante_id=$1", [estId]);
-      for(const e of encargadosValidos){
-        await client.query(`
-          INSERT INTO encargados
-            (estudiante_id, parentesco, cedula, nombre, primer_apellido,
-             segundo_apellido, nacionalidad, profesion, lugar_trabajo,
-             telefono, celular, telefono_trabajo, email, es_principal)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-        `, [estId, e.parentesco||null, e.cedula||null, e.nombre||null, e.primer_apellido||null,
-            e.segundo_apellido||null, e.nacionalidad||null, e.profesion||null, e.lugar_trabajo||null,
-            e.telefono||null, e.celular||null, e.telefono_trabajo||null, e.email||null, e.es_principal===true]);
-      }
-      await client.query("COMMIT");
-    } catch(e) {
-      await client.query("ROLLBACK");
-      throw e;
-    } finally { client.release(); }
-  }
+  // Guardar los encargados y la firma anual en la misma transacción.
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT id FROM estudiantes WHERE id=$1 FOR UPDATE", [estId]);
+    await client.query("DELETE FROM encargados WHERE estudiante_id=$1", [estId]);
+    for(const e of encargadosValidos){
+      await client.query(`
+        INSERT INTO encargados
+          (estudiante_id, parentesco, cedula, nombre, primer_apellido,
+           segundo_apellido, nacionalidad, profesion, lugar_trabajo,
+           telefono, celular, telefono_trabajo, email, es_principal)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+      `, [estId, e.parentesco||null, e.cedula||null, e.nombre||null, e.primer_apellido||null,
+          e.segundo_apellido||null, e.nacionalidad||null, e.profesion||null, e.lugar_trabajo||null,
+          e.telefono||null, e.celular||null, e.telefono_trabajo||null, e.email||null, e.es_principal===true]);
+    }
 
-  // Crear o reactivar el borrador anual. Guardar el paso 1 no equivale a
-  // finalizar: la bandera completada solo cambia en /completar.
-  const destino=Object.hasOwn(req.body,'seccion_id')?{
-    seccion_id:Number(req.body.seccion_id)||null,tecnologia:String(req.body.tecnologia||''),
-    nivel:Number(nivel_matricula)||null,convocatoria:req.body.convocatoria===true,repitente:repitente===true,
-  }:null;
-  await pool.query(`INSERT INTO matricula(estudiante_id,anio,completada,estado,confirmado_por,repitente,destino_borrador)
-    VALUES($1,$2,false,'pendiente',$3,$4,$5::jsonb)
-    ON CONFLICT(estudiante_id,anio) DO UPDATE SET
-      estado=CASE WHEN matricula.estado='eliminada' THEN 'pendiente' ELSE matricula.estado END,
-      confirmado_por=$3,repitente=CASE WHEN matricula.seccion_id IS NULL THEN $4 ELSE matricula.repitente END,
-      destino_borrador=COALESCE($5::jsonb,matricula.destino_borrador)`,
-    [estId,anioDestino,uid,repitente===true,destino?JSON.stringify(destino):null]);
+    // Crear o reactivar el borrador anual. Guardar el paso 1 no equivale a
+    // finalizar: la bandera completada solo cambia en /completar.
+    const destino=Object.hasOwn(req.body,'seccion_id')?{
+      seccion_id:Number(req.body.seccion_id)||null,tecnologia:String(req.body.tecnologia||''),
+      nivel:Number(nivel_matricula)||null,convocatoria:req.body.convocatoria===true,repitente:repitente===true,
+    }:null;
+    await client.query(`INSERT INTO matricula(estudiante_id,anio,completada,estado,confirmado_por,repitente,destino_borrador,firmante_autorizado)
+      VALUES($1,$2,false,'pendiente',$3,$4,$5::jsonb,$6::jsonb)
+      ON CONFLICT(estudiante_id,anio) DO UPDATE SET
+        estado=CASE WHEN matricula.estado='eliminada' THEN 'pendiente' ELSE matricula.estado END,
+        confirmado_por=$3,repitente=CASE WHEN matricula.seccion_id IS NULL THEN $4 ELSE matricula.repitente END,
+        destino_borrador=COALESCE($5::jsonb,matricula.destino_borrador),
+        firmante_autorizado=CASE WHEN $7 OR matricula.estado='eliminada' THEN $6::jsonb ELSE matricula.firmante_autorizado END`,
+      [estId,anioDestino,uid,repitente===true,destino?JSON.stringify(destino):null,firmante?JSON.stringify(firmante):null,actualizarFirmante]);
+    await client.query("COMMIT");
+  } catch(e) {
+    await client.query("ROLLBACK");
+    throw e;
+  } finally { client.release(); }
 
   res.json({ ok:true, estudiante_id: estId });
   } catch(err) {
@@ -1975,7 +1992,11 @@ router.get("/carta-horario/:id/:anio", canAccess, async (req, res) => {
   const estudianteId=parseInt(req.params.id), anio=parseInt(req.params.anio);
   if(!estudianteId||!anio) return res.status(400).json({ error:"Datos inválidos." });
   const er=await pool.query(`SELECT e.id,e.cedula,e.nombre,e.primer_apellido,e.segundo_apellido,
-      m.seccion_id,m.seccion_nombre,m.subgrupo,m.idioma,m.tecnologia,m.convocatoria,m.convocatoria_estado,s.nivel
+      m.seccion_id,m.seccion_nombre,m.subgrupo,m.idioma,m.tecnologia,m.convocatoria,m.convocatoria_estado,s.nivel,
+      m.firmante_autorizado,
+      (SELECT jsonb_build_object('nombre',enc.nombre,'primer_apellido',enc.primer_apellido,
+        'segundo_apellido',enc.segundo_apellido,'cedula',enc.cedula)
+        FROM encargados enc WHERE enc.estudiante_id=e.id AND enc.es_principal=true LIMIT 1) AS firmante_principal
     FROM estudiantes e JOIN matricula m ON m.estudiante_id=e.id AND m.anio=$2
     JOIN secciones s ON s.id=m.seccion_id WHERE e.id=$1 AND m.seccion_id IS NOT NULL
       AND COALESCE(m.estado,'') <> 'eliminada'

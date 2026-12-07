@@ -260,6 +260,7 @@ body{font-family:Arial,sans-serif;background:var(--bg);color:var(--text);min-hei
 .mat-enc-card.is-principal{border:2px solid var(--verde);background:#f0fdf4;box-shadow:0 0 0 3px rgba(22,163,74,.08);}
 .mat-enc-header{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;}
 .mat-principal-selector{display:inline-flex;align-items:center;gap:7px;padding:7px 10px;border:1px solid var(--border);border-radius:999px;background:#fff;color:var(--azul);font-size:12px;font-weight:bold;cursor:pointer;user-select:none;}
+.mat-principal-selector[hidden]{display:none;}
 .mat-principal-selector input{width:17px;height:17px;accent-color:var(--verde);margin:0;cursor:pointer;}
 .mat-enc-card.is-principal .mat-principal-selector{border-color:var(--verde);color:#166534;}
 @media(max-width:480px){.mat-principal-selector{width:100%;justify-content:center}.mat-enc-header>.btn{margin-left:auto}}
@@ -21855,6 +21856,10 @@ async function imprimirCartaHorarioMatricula(estudianteId, anio=matAnio, automat
     const nombreEst=pdfTexto(nombrePersona(estudiante));
     const seccion=pdfTexto(estudiante.seccion_nombre);
     const guia=pdfTexto(nombrePersona(r.guia,{vacio:'Sin asignar'}));
+    const firmante=estudiante.firmante_autorizado
+      ? {...estudiante.firmante_autorizado,es_autorizado_matricula:true}
+      : estudiante.firmante_principal||{};
+    const etiquetaFirmante=matEtiquetaFirmante(firmante);
     const director=pdfTexto(r.director,'Dirección');
     const contenidoHTML=`
     <div class="reporte-materia pdf-page-block" style="font-size:10.3px;line-height:1.3;color:#1f2937;padding:5px;">
@@ -21887,9 +21892,9 @@ async function imprimirCartaHorarioMatricula(estudianteId, anio=matAnio, automat
       <div data-mat-recibido>
         <p style="margin:0;"><strong>Constancia de recibido.</strong> Confirmo que recibí el horario y que se me informó sobre el inciso y las notas anteriores.</p>
         <div style="display:grid;grid-template-columns:1.35fr 1.35fr .8fr .65fr;gap:12px;align-items:end;padding-top:33px;">
-          <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;">Nombre de la persona encargada</div>
-          <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;">Firma de la persona encargada</div>
-          <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;">Cédula</div>
+          <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;"><strong>${pdfTexto(nombrePersona(firmante)," ")}</strong><br/>${etiquetaFirmante}</div>
+          <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;">Firma</div>
+          <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;">${pdfTexto(firmante.cedula,"Cédula")}</div>
           <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;">Fecha</div>
         </div>
       </div>
@@ -22011,6 +22016,14 @@ async function cargarDatosMatricula(){
         document.getElementById("mat-nivel").value = data.nivel_matricula||"";
         document.getElementById("mat-procedencia").value = data.institucion_procedencia||"";
         const encs = data.encargados||[];
+        const autorizado=data.matricula_estado_anual!=="eliminada" && data.firmante_autorizado;
+        if(autorizado){
+          const registrado=encs.find(e=>String(e.cedula||"").trim()===autorizado.cedula);
+          if(registrado && !registrado.es_principal) registrado.es_autorizado_matricula=true;
+          if(!registrado && encs.some(e=>e.es_principal)){
+            encs.push({...autorizado,es_principal:false,es_autorizado_matricula:true});
+          }
+        }
         if(encs.length){ encs.forEach(e=>agregarEncargadoMat(e)); } else { agregarEncargadoMat(); }
         sa("alert-mat-modal","✅ Datos cargados del sistema.","success");
       }
@@ -22050,6 +22063,11 @@ function agregarEncargadoMat(data=null){
           ${marcarPrincipal?"checked":""} onchange="matActualizarEncargadosPrincipal()"/>
         <span>⭐ Encargado principal</span>
       </label>
+      <label class="mat-principal-selector" data-enc-autorizado hidden>
+        <input type="checkbox" id="enc${idx}-autorizado" name="mat-encargado-autorizado"
+          ${data?.es_autorizado_matricula?"checked":""} onchange="matSeleccionarFirmante(this)"/>
+        <span>Encargado Autorizado</span>
+      </label>
       <button type="button" class="btn btn-danger btn-xs" onclick="eliminarEncargadoMat(${idx})" title="Quitar encargado">✕</button>
     </div>
     <div class="form-grid">
@@ -22060,27 +22078,34 @@ function agregarEncargadoMat(data=null){
           <option>Hermano</option><option>Hermana</option><option>Encargado Legal</option>
         </select>
       </div>
-      <div class="fg"><label>Cédula</label><input type="text" id="enc${idx}-cedula" value="${data?.cedula||''}"/></div>
-      <div class="fg"><label>Nombre *</label><input type="text" id="enc${idx}-nombre" value="${data?.nombre||''}"/></div>
-      <div class="fg"><label>Primer Apellido *</label><input type="text" id="enc${idx}-ap1" value="${data?.primer_apellido||''}"/></div>
-      <div class="fg"><label>Segundo Apellido</label><input type="text" id="enc${idx}-ap2" value="${data?.segundo_apellido||''}"/></div>
+      <div class="fg"><label>Cédula</label><input type="text" id="enc${idx}-cedula" value="${htmlSeguro(data?.cedula||"")}"/></div>
+      <div class="fg"><label>Nombre *</label><input type="text" id="enc${idx}-nombre" value="${htmlSeguro(data?.nombre||"")}"/></div>
+      <div class="fg"><label>Primer Apellido *</label><input type="text" id="enc${idx}-ap1" value="${htmlSeguro(data?.primer_apellido||"")}"/></div>
+      <div class="fg"><label>Segundo Apellido</label><input type="text" id="enc${idx}-ap2" value="${htmlSeguro(data?.segundo_apellido||"")}"/></div>
       <div class="fg"><label>Nacionalidad</label>
         <select id="enc${idx}-nac">
           <option>Costa Rica</option><option>Nicaragua</option><option>Panamá</option>
           <option>Venezuela</option><option>Colombia</option><option>Otra</option>
         </select>
       </div>
-      <div class="fg"><label>Profesión</label><input type="text" id="enc${idx}-profesion" value="${data?.profesion||''}"/></div>
-      <div class="fg"><label>Lugar de trabajo</label><input type="text" id="enc${idx}-trabajo" value="${data?.lugar_trabajo||''}"/></div>
-      <div class="fg"><label>Teléfono 1</label><input type="text" id="enc${idx}-tel1" value="${data?.telefono||''}"/></div>
-      <div class="fg"><label>Teléfono 2</label><input type="text" id="enc${idx}-tel2" value="${data?.celular||''}"/></div>
-      <div class="fg"><label>Teléfono 3</label><input type="text" id="enc${idx}-tel3" value="${data?.telefono_trabajo||''}"/></div>
-      <div class="fg"><label>Correo</label><input type="email" id="enc${idx}-email" value="${data?.email||''}"/></div>
+      <div class="fg"><label>Profesión</label><input type="text" id="enc${idx}-profesion" value="${htmlSeguro(data?.profesion||"")}"/></div>
+      <div class="fg"><label>Lugar de trabajo</label><input type="text" id="enc${idx}-trabajo" value="${htmlSeguro(data?.lugar_trabajo||"")}"/></div>
+      <div class="fg"><label>Teléfono 1</label><input type="text" id="enc${idx}-tel1" value="${htmlSeguro(data?.telefono||"")}"/></div>
+      <div class="fg"><label>Teléfono 2</label><input type="text" id="enc${idx}-tel2" value="${htmlSeguro(data?.celular||"")}"/></div>
+      <div class="fg"><label>Teléfono 3</label><input type="text" id="enc${idx}-tel3" value="${htmlSeguro(data?.telefono_trabajo||"")}"/></div>
+      <div class="fg"><label>Correo</label><input type="email" id="enc${idx}-email" value="${htmlSeguro(data?.email||"")}"/></div>
     </div>`;
   container.appendChild(div);
   if(data?.parentesco) document.getElementById(`enc${idx}-parentesco`).value=data.parentesco;
   if(data?.nacionalidad) document.getElementById(`enc${idx}-nac`).value=data.nacionalidad;
   matActualizarEncargadosPrincipal();
+}
+
+function matSeleccionarFirmante(check){
+  if(!check.checked) return;
+  document.querySelectorAll('#mat-encargados-container input[name="mat-encargado-autorizado"]').forEach(otro=>{
+    if(otro!==check) otro.checked=false;
+  });
 }
 
 function matActualizarEncargadosPrincipal(){
@@ -22089,6 +22114,11 @@ function matActualizarEncargadosPrincipal(){
     const radio=card.querySelector('input[name="mat-encargado-principal"]');
     const principal=!!radio?.checked;
     card.classList.toggle("is-principal",principal);
+    const etiqueta=card.querySelector("[data-enc-autorizado]");
+    const check=etiqueta.querySelector("input");
+    etiqueta.hidden=principal;
+    check.disabled=principal;
+    if(principal) check.checked=false;
     const titulo=card.querySelector("[data-enc-title]");
     if(titulo) titulo.textContent=principal?"Encargado principal":`Encargado #${pos+1}`;
   });
@@ -22131,6 +22161,7 @@ function getEncargados(){
       telefono_trabajo:document.getElementById(`enc${id}-tel3`)?.value?.trim()||null,
       email:document.getElementById(`enc${id}-email`)?.value?.trim()||null,
       es_principal:!!document.getElementById(`enc${id}-principal`)?.checked,
+      es_autorizado_matricula:!!document.getElementById(`enc${id}-autorizado`)?.checked,
     });
   });
   return result.sort((a,b)=>Number(b.es_principal)-Number(a.es_principal));
@@ -22157,8 +22188,14 @@ async function guardarMat1(){
   if(!principales[0].cedula||!principales[0].primer_apellido){
     sa("alert-mat-modal","El encargado principal debe tener cédula, nombre y primer apellido.","danger"); return;
   }
+  const check=document.querySelector('#mat-encargados-container input[name="mat-encargado-autorizado"]:checked');
+  const autorizado=encargados.find(e=>e.es_autorizado_matricula);
+  if(check && (!autorizado?.cedula || !autorizado.primer_apellido ||
+    encargados.some(e=>e!==autorizado && e.cedula===autorizado.cedula))){
+    sa("alert-mat-modal","El encargado autorizado debe tener cédula propia, nombre y primer apellido.","danger"); return;
+  }
   const tipo=document.querySelector('input[name="mat-tipo"]:checked')?.value||"regular";
-  matDatosGuardados = {
+  const datos = {
     cedula, nombre, primer_apellido:ap1,
     segundo_apellido:document.getElementById("mat-ap2").value.trim(),
     fecha_nacimiento:document.getElementById("mat-fnac").value||null,
@@ -22186,7 +22223,8 @@ async function guardarMat1(){
   try{
     // Desde este punto existe un borrador real. Así la beca y la adecuación
     // quedan vinculadas y se puede continuar el trámite más tarde.
-    const r=await api("/api/matricula/guardar","POST",{...matDatosGuardados,anio:matAnio});
+    const r=await api("/api/matricula/guardar","POST",{...datos,anio:matAnio});
+    matDatosGuardados=datos;
     matEstId=r.estudiante_id;
     matPasoHabilitado=4;
     sa("alert-mat-modal","✅ Borrador guardado. Podés volver a cualquier paso para corregir o imprimir de nuevo.","success");
@@ -22219,11 +22257,20 @@ function matOpcionesPDF(nombre,cedula){
   </div>`};
 }
 
+function matFirmante(encargados=[]){
+  return encargados.find(e=>e.es_autorizado_matricula && !e.es_principal)
+    || encargados.find(e=>e.es_principal) || encargados[0] || {};
+}
+
+function matEtiquetaFirmante(firmante){
+  return firmante.es_autorizado_matricula ? "Encargado Autorizado" : "Encargado principal";
+}
+
 async function imprimirFichaMatricula(datos){
   const nivelNum=datos.nivel_matricula;
   const nivelNom=NIVELES_MAT[nivelNum]||"";
   const ciclo=CICLO_MAT[nivelNum]||"";
-  const encs=datos.encargados||getEncargados(); const enc1=encs[0]||{};
+  const encs=datos.encargados||getEncargados(); const enc1=matFirmante(encs);
   let auxNom=nombrePersona(ME);
   let auxCed=ME.cedula||"";
   if(!auxCed){try{const m=await api("/api/auth/me");auxCed=m?.usuario?.cedula||"";}catch{}}
@@ -22278,7 +22325,7 @@ async function imprimirFichaMatricula(datos){
     ${matNotaAsistenciaPDF()}
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:40px 8px 0;">
       <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;">
-        <div>${pdfTexto(nombrePersona(enc1)," ")}</div><div>Firma del encargado</div>
+        <div>${pdfTexto(nombrePersona(enc1)," ")}</div><div>Firma · ${matEtiquetaFirmante(enc1)}</div>
         <div>Fecha: ${hoy.getDate()}/${hoy.getMonth()+1}/${hoy.getFullYear()}</div>
       </div>
       <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;">
@@ -22295,7 +22342,7 @@ async function imprimirFichaMatricula(datos){
 async function imprimirCompromiso(){
   if(!matDatosGuardados){ sa("alert-mat-modal","Completá los datos del paso 1 primero.","danger"); return; }
   const d = matDatosGuardados;
-  const enc1 = (d.encargados&&d.encargados.length) ? d.encargados[0] : {};
+  const enc1=matFirmante(d.encargados);
   const nombre=pdfTexto(nombrePersona(d));
   const cedEst=pdfTexto(d.cedula);
   const nivelNom=NIVELES_MAT[d.nivel_matricula]||"";
@@ -22313,7 +22360,7 @@ async function imprimirCompromiso(){
   const contenidoHTML=`
   <div class="mat-pdf-firmable" style="font-size:12px;line-height:1.55;text-align:justify;">
     <p>Yo <strong>${encNom}</strong>, cédula <strong>${encCed}</strong>,
-    teléfono <strong>${encTel}</strong>, Representante legal del estudiante
+    teléfono <strong>${encTel}</strong>, en calidad de ${matEtiquetaFirmante(enc1)} del estudiante
     <strong>${nombre}</strong>, cédula <strong>${cedEst}</strong>,
     nivel educativo a matricular <strong>${pdfTexto(nivelNom)}</strong>,
     declaro mi compromiso de cumplir los lineamientos institucionales y del Ministerio de Educación Pública de Costa Rica:</p>
@@ -22344,7 +22391,7 @@ async function imprimirCompromiso(){
       <div style="text-align:center;">
         <div style="border-top:1px solid #374151;padding-top:8px;">
           <div style="font-weight:bold;">${encNom}</div>
-          <div>NOMBRE Y FIRMA DEL ENCARGADO</div>
+          <div>Nombre y firma · ${matEtiquetaFirmante(enc1)}</div>
           <div style="margin-top:14px;font-weight:bold;">${encCed}</div>
           <div>NÚMERO DE CÉDULA</div>
         </div>
@@ -22366,13 +22413,13 @@ async function imprimirAutorizacionImagen(){
   const d=matDatosGuardados;
   const fechaDocumento=fmtF(fechaHoyCR());
   const funcionario=pdfTexto(nombrePersona(ME));
-  const enc1=(d.encargados&&d.encargados.length)?d.encargados[0]:{};
+  const enc1=matFirmante(d.encargados);
   const estudiante=pdfTexto(nombrePersona(d));
   const encargado=pdfTexto(nombrePersona(enc1));
   const contenidoHTML=`
   <div class="mat-pdf-firmable" style="font-size:13px;line-height:1.65;text-align:justify;">
     <p>Yo, <strong>${encargado}</strong>, portador(a) de la cédula de identidad
-    <strong>${pdfTexto(enc1.cedula)}</strong>, en calidad de encargado(a) legal del estudiante
+    <strong>${pdfTexto(enc1.cedula)}</strong>, en calidad de ${matEtiquetaFirmante(enc1)} del estudiante
     <strong>${estudiante}</strong>, cédula <strong>${pdfTexto(d.cedula)}</strong>, matriculado(a) en el nivel
     <strong>${pdfTexto(NIVELES_MAT[d.nivel_matricula])}</strong>, manifiesto mi decisión respecto al uso de su imagen:</p>
 
@@ -22393,7 +22440,7 @@ async function imprimirAutorizacionImagen(){
     <div style="padding:40px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:45px;">
       <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;">
         <div>${encargado}</div>
-        <div>Nombre y firma del encargado(a) legal</div>
+        <div>Nombre y firma · ${matEtiquetaFirmante(enc1)}</div>
         <div>Cédula: ${pdfTexto(enc1.cedula)}</div>
       </div>
       <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;">
@@ -22487,7 +22534,7 @@ async function imprimirFormBeca(resultado,datos){
   ));
   const cedEst=pdfTexto(document.getElementById("mat-cedula").value);
   const nivelNom=NIVELES_MAT[parseInt(document.getElementById("mat-nivel").value)||7]||"";
-  const encs=getEncargados(); const enc1=encs[0]||{};
+  const enc1=matFirmante(matDatosGuardados?.encargados);
   const auxNom=pdfTexto(nombrePersona(ME));
   const anio=Number(datos.anio)||matAnio;
   const formatoIngreso=valor=>Number(valor||0).toLocaleString('es-CR',{maximumFractionDigits:2});
@@ -22503,7 +22550,7 @@ async function imprimirFormBeca(resultado,datos){
     <div>
     <h3 style="text-align:center;font-size:13px;margin:10px 0;">SOLICITUD DE BENEFICIO DE COMEDOR – ${anio} · Liceo de Calle Fallas</h3>
     <p><strong>ESTUDIANTE:</strong> ${nombre} &nbsp; Cédula: ${cedEst} &nbsp; Nivel: ${pdfTexto(nivelNom)}</p>
-    <p><strong>ENCARGADO:</strong> ${pdfTexto(nombrePersona(enc1)," ")} — Cédula: ${pdfTexto(enc1.cedula)} — Tel: ${pdfTexto(enc1.telefono)} — ${pdfTexto(enc1.parentesco," ")}</p>
+    <p><strong>${matEtiquetaFirmante(enc1)}:</strong> ${pdfTexto(nombrePersona(enc1)," ")} — Cédula: ${pdfTexto(enc1.cedula)} — Tel: ${pdfTexto(enc1.telefono)} — ${pdfTexto(enc1.parentesco," ")}</p>
     <p><strong>FAMILIA:</strong> Personas: ${pdfTexto(datos.personas_hogar)} &nbsp; Vivienda: ${pdfTexto(datos.tipo_vivienda)} &nbsp; Vive con: ${pdfTexto(datos.vive_con)}</p>
     </div>
     ${tablasFamilia.join('')}
@@ -22515,7 +22562,7 @@ async function imprimirFormBeca(resultado,datos){
       <strong>USO INTERNO:</strong> Per cápita: ₡${Math.round(resultado.percapita).toLocaleString()} — ${pdfTexto(resultado.clasificacion)} — ${resultado.resolucion==="aprobado"?"APROBADO":"PENDIENTE"}
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:40px 0 0;">
-      <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;"><div>Firma del encargado</div></div>
+      <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;"><div>Firma · ${matEtiquetaFirmante(enc1)}</div><div>${pdfTexto(nombrePersona(enc1)," ")}</div></div>
       <div style="border-top:1px solid #374151;padding-top:8px;text-align:center;"><div>${auxNom}</div><div>Sello: ___________</div></div>
     </div>
     </div>
@@ -22549,7 +22596,7 @@ async function imprimirAdecuacion(motivo){
     document.getElementById("mat-ap2").value
   ));
   const cedEst=pdfTexto(document.getElementById("mat-cedula").value);
-  const encs=getEncargados(); const enc1=encs[0]||{};
+  const enc1=matFirmante(matDatosGuardados?.encargados);
   const auxNom=pdfTexto(nombrePersona(ME));
   const hoy=new Date();
   const contenidoHTML=`
@@ -22557,14 +22604,14 @@ async function imprimirAdecuacion(motivo){
     <div>
     <p>Fecha: ${hoy.getDate()}/${hoy.getMonth()+1}/${hoy.getFullYear()}</p>
     <p>Estudiante: <strong>${nombre}</strong> &nbsp; Cédula: <strong>${cedEst}</strong></p>
-    <p>Encargado(a): <strong>${pdfTexto(nombrePersona(enc1)," ")}</strong> &nbsp; Tel: ${pdfTexto(enc1.telefono)}</p>
+    <p>${matEtiquetaFirmante(enc1)}: <strong>${pdfTexto(nombrePersona(enc1)," ")}</strong> &nbsp; Tel: ${pdfTexto(enc1.telefono)}</p>
     </div>
     <p><strong>Motivo:</strong><br/>${pdfTexto(motivo)}</p>
     <p><strong>Antecedentes:</strong><br/>${pdfTexto(document.getElementById("adec-antecedentes").value,"N/A")}</p>
     <div data-mat-firmas>
     <p>Se solicita valoración para determinar necesidad de adecuación curricular, conforme a los lineamientos del MEP.</p>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:40px 0 0;">
-      <div style="border-top:1px solid #374151;padding-top:8px;"><div>Firma del solicitante: _______________</div><div>${pdfTexto(nombrePersona(enc1)," ")}</div></div>
+      <div style="border-top:1px solid #374151;padding-top:8px;"><div>Firma · ${matEtiquetaFirmante(enc1)}: _______________</div><div>${pdfTexto(nombrePersona(enc1)," ")}</div></div>
       <div style="border-top:1px solid #374151;padding-top:8px;"><div>Recibido por: ${auxNom}</div><div>Fecha: ${hoy.getDate()}/${hoy.getMonth()+1}/${hoy.getFullYear()}</div></div>
     </div>
     </div>

@@ -1081,6 +1081,7 @@ async function initDB() {
     )`);
     await client.query(`ALTER TABLE idioma_tecnologia_transicion ADD COLUMN IF NOT EXISTS numero_boleta VARCHAR(40)`);
     await client.query(`ALTER TABLE matricula ADD COLUMN IF NOT EXISTS destino_borrador JSONB`);
+    await client.query(`ALTER TABLE matricula ADD COLUMN IF NOT EXISTS firmante_autorizado JSONB`);
     await client.query(`ALTER TABLE matricula ADD COLUMN IF NOT EXISTS reingreso_archivo BOOLEAN NOT NULL DEFAULT false`);
     await client.query(`CREATE TABLE IF NOT EXISTS solicitudes_reingreso_matricula (
       id BIGSERIAL PRIMARY KEY,
