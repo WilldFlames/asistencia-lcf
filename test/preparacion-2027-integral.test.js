@@ -52,7 +52,7 @@ test('configurar año admite un segundo grupo de Inglés Conversacional',()=>{
   const r=read('routes/configAnio.js'),h=read('public/index.html'),m=read('routes/matricula.js');
   assert.match(r,/\["Inglés Conversacional","Diseño Publicitario","Matem\/AMPROSA"\]/);
   assert.match(h,/\['Inglés Conversacional','Inglés Conversacional'\]/);
-  assert.match(m,/secTecB==='Inglés Conversacional'/);
+  assert.match(m,/seccion\.tec_b==='Inglés Conversacional'/);
 });
 
 test('administración puede reabrir paso 2 conservando borradores posteriores',()=>{

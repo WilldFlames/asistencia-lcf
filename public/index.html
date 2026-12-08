@@ -3386,7 +3386,7 @@ tr:hover td{background:#f8fafc;}
     </div>
     <div class="fg" id="asignar-fg-idioma" style="display:none;">
       <label>Idioma</label>
-      <select id="asignar-sec-idioma">
+      <select id="asignar-sec-idioma" onchange="filtrarSeccionesAsignacion()">
         <option value="">— Seleccionar —</option>
         <option value="Inglés">Inglés</option>
         <option value="Francés">Francés</option>
@@ -3394,7 +3394,7 @@ tr:hover td{background:#f8fafc;}
     </div>
     <div class="fg" id="asignar-fg-tec" style="display:none;">
       <label>Tecnología (Décimo y Undécimo)</label>
-      <select id="asignar-sec-tec">
+      <select id="asignar-sec-tec" onchange="filtrarSeccionesAsignacion()">
         <option value="">— Seleccionar —</option>
         <option value="Inglés Conversacional">Inglés Conversacional — Grupo A</option>
         <option value="Diseño Publicitario">Diseño Publicitario — Grupo B</option>
@@ -3643,10 +3643,16 @@ tr:hover td{background:#f8fafc;}
             <select id="mat-destino" onchange="matMostrarDestino()"></select>
           </div>
           <div class="fg" id="mat-destino-idioma-wrap" style="display:none;">
-            <label for="mat-destino-idioma">Idioma de la sección</label><input id="mat-destino-idioma" readonly/>
+            <label for="mat-destino-idioma">Idioma *</label>
+            <select id="mat-destino-idioma" onchange="matActualizarDestino()">
+              <option value="">— Elegir idioma —</option><option>Inglés</option><option>Francés</option>
+            </select>
           </div>
           <div class="fg" id="mat-destino-tec-wrap" style="display:none;">
-            <label for="mat-destino-tec">Tecnología *</label><select id="mat-destino-tec"></select>
+            <label for="mat-destino-tec">Tecnología *</label><select id="mat-destino-tec" onchange="matActualizarDestino()">
+              <option value="">— Elegir tecnología —</option><option>Inglés Conversacional</option>
+              <option>Diseño Publicitario</option><option>Matem/AMPROSA</option>
+            </select>
           </div>
           <div id="mat-destino-info" aria-live="polite" style="grid-column:1/-1;font-size:12px;"></div>
           <div class="fg" style="grid-column:1/-1;">
@@ -11784,7 +11790,7 @@ function renderCuposWidget(){
     const nivel = parseInt(c.nombre.split('-')[0]) || c.nivel;
     const conSubgrupo = nivel >= 10 || (matAnio>=2027 && nivel>=7);
     const total = colorDisponibles(c.disponibles, c.max);
-    const frances = c.idioma==='Francés' ? '<span style="font-size:10px;background:#dbeafe;color:#1e40af;padding:1px 5px;border-radius:3px;margin-left:4px;">🇫🇷</span>' : '';
+    const frances = c.idioma_matricula==='Francés' ? '<span style="font-size:10px;background:#dbeafe;color:#1e40af;padding:1px 5px;border-radius:3px;margin-left:4px;">🇫🇷</span>' : '';
 
     if(conSubgrupo){
       const a = colorDisponibles(c.disponibles_a, c.max_subgrupo);
@@ -12240,38 +12246,15 @@ function asignarCuposInfo(){
     const usados=Math.max(0,cupo.ocupados-(opt.dataset.yaAhi==="1"?1:0));
     const libres=Math.max(0,cupo.max-usados);
     opt.dataset.llena=libres===0?"1":"0";
-    opt.dataset.frances=cupo.idioma==="Francés"?"1":"0";
     opt.disabled=libres===0&&ME.rol!=="admin"&&opt.value!==sel.value;
-    opt.textContent=`${cupo.nombre}${cupo.idioma==="Francés"?" · Francés":""} — ${usados}/${cupo.max} · ${libres} libres${opt.dataset.restrTexto||""}`;
+    opt.textContent=`${cupo.nombre}${cupo.idioma_matricula==="Francés"?" · Francés":""} — ${usados}/${cupo.max} · ${libres} libres${opt.dataset.restrTexto||""}`;
   }
   const sid = sel.value;
   if(!sid){ info.style.display = "none"; return; }
   const c = (matCupos||[]).find(x => String(x.seccion_id) === String(sid));
   if(!c){ info.style.display = "none"; return; }
-  const idiomaSel=document.getElementById("asignar-sec-idioma");
-  if(idiomaSel && !idiomaSel.disabled)idiomaSel.value=c.idioma||"Inglés";
-  const nivel = parseInt(document.getElementById("asignar-sec-nivel").value) || 0;
-  const conSubgrupo = nivel >= 10;
-  // Filtrar opciones de tecnología B según config de la sección
-  const tecSel = document.getElementById("asignar-sec-tec");
-  if(tecSel && conSubgrupo){
-    const valActual = tecSel.value;
-    [...tecSel.options].forEach(opt=>{
-      if(tecSel.disabled || opt.value === '' || opt.value === 'Inglés Conversacional'){
-        opt.disabled = false;
-        opt.style.display = '';
-      } else {
-        // Es una B. Solo mostrar la que ofrece esta sección (si está configurada)
-        const permitida = !c.tec_b || opt.value === c.tec_b;
-        opt.disabled = !permitida;
-        opt.style.display = permitida ? '' : 'none';
-      }
-    });
-    // Si el valor actual ya no es válido, limpiar
-    if(!tecSel.disabled && valActual && valActual !== 'Inglés Conversacional' && c.tec_b && valActual !== c.tec_b){
-      tecSel.value = '';
-    }
-  }
+  const nivel=Number(document.getElementById("asignar-sec-nivel").value);
+  const conSubgrupo=nivel>=10;
   const total = colorDisponibles(c.disponibles, c.max);
   info.style.display = "";
   if(conSubgrupo){
@@ -12301,6 +12284,35 @@ function asignarCuposInfo(){
     info.style.color = total.txt;
     info.innerHTML = `<strong>Cupos ${c.nombre}:</strong> ${c.ocupados}/${c.max} · <strong>${c.disponibles} campo${c.disponibles===1?'':'s'} libre${c.disponibles===1?'':'s'}</strong><br><span style="font-size:11px">🔁 Repitentes: ${Number(c.repitentes)||0}/${c.max_repitentes} · ${c.repitentes_disponibles} disponible${c.repitentes_disponibles===1?'':'s'}</span>`;
   }
+}
+
+function matEleccionRegistrada(ficha){
+  return {
+    idioma:ficha?.idioma_heredado||ficha?.idioma||ficha?.matricula_idioma||"",
+    tecnologia:ficha?.tecnologia_heredada||ficha?.tecnologia||ficha?.matricula_tecnologia||""
+  };
+}
+
+function matSeccionCompatible(cupo,nivel,idioma,tecnologia){
+  if(nivel<10)return true;
+  if(!cupo || !idioma || !tecnologia || cupo.idioma_matricula!==idioma)return false;
+  const grupo=subgrupoDeTec(tecnologia);
+  return grupo==="A" || (grupo==="B" && cupo.tec_b===tecnologia);
+}
+
+let opcionesAsignarSeccion=[];
+function filtrarSeccionesAsignacion(seccionInicial){
+  const nivel=Number(document.getElementById("asignar-sec-nivel").value);
+  const idioma=document.getElementById("asignar-sec-idioma").value;
+  const tecnologia=document.getElementById("asignar-sec-tec").value;
+  const sel=document.getElementById("asignar-sec-select");
+  const anterior=seccionInicial||sel.value;
+  const cupos=new Map(matCupos.map(c=>[String(c.seccion_id),c]));
+  const disponibles=opcionesAsignarSeccion.filter(o=>matSeccionCompatible(cupos.get(o.value),nivel,idioma,tecnologia));
+  const mensaje=nivel>=10&&(!idioma||!tecnologia)?"— Indicá el idioma y la tecnología —":"— Sin secciones compatibles —";
+  sel.replaceChildren(new Option(disponibles.length?"— Seleccionar sección —":mensaje,""),...disponibles);
+  if(disponibles.some(o=>o.value===String(anterior)))sel.value=String(anterior);
+  asignarCuposInfo();
 }
 
 async function abrirAsignarSeccion(id, nombre, nivel){
@@ -12347,15 +12359,13 @@ async function abrirAsignarSeccion(id, nombre, nivel){
       const llena = c && ocupados >= c.max;
       const restringidos = porSeccion.get(String(s.id))||[];
       const bloqueada = restringidos.length>0;
-      const fr = c && c.idioma === 'Francés' ? ' · 🇫🇷 FRANCÉS' : '';
+      const fr = c && c.idioma_matricula === 'Francés' ? ' · 🇫🇷 FRANCÉS' : '';
       const restrTxt=bloqueada?` · 🚫 RESTRICCIÓN: ${restringidos.map(r=>r.nombre).join(', ')}`:'';
       const label = c ? `${s.nombre}${fr} — ${ocupados}/${c.max}${llena?' · LLENA':` · ${c.max-ocupados} campos`}${restrTxt}` : s.nombre+restrTxt;
       const dis = (llena && !esAdminM) ? 'disabled' : '';
-      return `<option value="${s.id}" data-ya-ahi="${yaAhi?1:0}" data-restr-texto="${htmlSeguro(restrTxt)}" data-llena="${llena?1:0}" data-frances="${c&&c.idioma==='Francés'?1:0}" data-restriccion="${bloqueada?1:0}" ${dis}>${htmlSeguro(label)}</option>`;
+      return `<option value="${s.id}" data-ya-ahi="${yaAhi?1:0}" data-restr-texto="${htmlSeguro(restrTxt)}" data-llena="${llena?1:0}" data-restriccion="${bloqueada?1:0}" ${dis}>${htmlSeguro(label)}</option>`;
     }).join("");
-  if(fut.seccion_id) sel.value = String(fut.seccion_id);
-  // Mostrar/ocultar panel de cupos según la selección inicial
-  asignarCuposInfo();
+  opcionesAsignarSeccion=[...sel.options].filter(o=>o.value);
 
   // Idioma y tecnología solo se eligen en 10° y se conservan en 11°.
   // De 7° a 9° el plan incluye Inglés y Francés, por lo que no hay elección.
@@ -12372,29 +12382,20 @@ async function abrirAsignarSeccion(id, nombre, nivel){
   fgIdi.style.display = parseInt(nivel)>=10 ? "" : "none";
   const idiomaSel=document.getElementById("asignar-sec-idioma");
   const tecnologiaSel=document.getElementById("asignar-sec-tec");
-  idiomaSel.value = est.idioma || fut.idioma || "";
-  tecnologiaSel.value = est.tecnologia || fut.tecnologia || "";
-  const eleccionRegistrada=!!((est.idioma||fut.idioma)&&(est.tecnologia||fut.tecnologia));
-  idiomaSel.disabled=!!idiomaSel.value;
-  tecnologiaSel.disabled=!!tecnologiaSel.value;
-  if(parseInt(nivel) === 10){
-    fgTec.style.display = "";
-    her.style.display = eleccionRegistrada ? "" : "none";
-    if(eleccionRegistrada) her.innerHTML=`🔒 <strong>Elección registrada en Idioma/Tecnología:</strong> ${htmlSeguro(idiomaSel.value)} · ${htmlSeguro(tecnologiaSel.value)} (Grupo ${subgrupoDeTec(tecnologiaSel.value)}). Se conserva automáticamente; elegí una sección con cupo en ese grupo.`;
-  } else if(parseInt(nivel) === 11){
-    fgTec.style.display = "";
-    const tec = fut.tecnologia || est.tecnologia;
-    const idiomaHeredado = fut.idioma || est.idioma;
-    her.style.display = "";
-    her.innerHTML = tec && idiomaHeredado
-      ? `♻️ <strong>Undécimo conserva la elección de décimo:</strong> ${idiomaHeredado} · ${tec}${subgrupoDeTec(tec)?` (Grupo ${subgrupoDeTec(tec)})`:''}`
-      : "Elegí una sección y completá la tecnología si aún no está registrada.";
-  } else {
-    fgTec.style.display = "none";
-    her.style.display = "none";
-  }
+  const registrada=matEleccionRegistrada(est);
+  idiomaSel.value=registrada.idioma;
+  tecnologiaSel.value=registrada.tecnologia;
+  idiomaSel.disabled=Number(nivel)===11||!!registrada.idioma;
+  tecnologiaSel.disabled=Number(nivel)===11||!!registrada.tecnologia;
+  fgTec.style.display=Number(nivel)>=10?"":"none";
+  const eleccionCompleta=!!(idiomaSel.value&&tecnologiaSel.value);
+  her.style.display=Number(nivel)===11 || (Number(nivel)===10&&eleccionCompleta)?"":"none";
+  her.textContent=Number(nivel)===11
+    ? (eleccionCompleta?`Undécimo conserva la elección de décimo: ${idiomaSel.value} · ${tecnologiaSel.value}.`
+      :"Falta el idioma o la tecnología de décimo. Solicitá una revisión del expediente.")
+    : `Elección registrada en Idioma/Tecnología: ${idiomaSel.value} · ${tecnologiaSel.value}.`;
 
-  asignarCuposInfo();
+  filtrarSeccionesAsignacion(fut.seccion_id);
   document.getElementById("modal-asignar-seccion").classList.add("show");
 }
 
@@ -12449,17 +12450,6 @@ async function confirmarAsignarSeccion(){
   if(opt && opt.dataset.llena === "1"){
     if(ME.rol !== "admin"){ sa("alert-asignar-sec","La sección está llena (26/26).","danger"); return; }
     if(!confirm("⚠️ La sección está LLENA (26/26). ¿Forzar la matrícula por encima del cupo?")) return;
-    forzar = true;
-  }
-  // Validación de idioma: sección de francés ↔ estudiante de francés
-  const secEsFrances = opt && opt.dataset.frances === "1";
-  const estEsFrances = idioma === "Francés";
-  if(nivel>=10 && secEsFrances !== estEsFrances){
-    const msg = secEsFrances
-      ? `Esta sección es EXCLUSIVA de Francés y el estudiante lleva ${idioma || "idioma sin registrar"}.`
-      : `El estudiante lleva Francés y esta sección NO es de Francés.`;
-    if(ME.rol !== "admin"){ sa("alert-asignar-sec","⛔ " + msg,"danger"); return; }
-    if(!confirm("⚠️ " + msg + "\n\n¿Forzar la asignación de todos modos?")) return;
     forzar = true;
   }
   try{
@@ -12549,8 +12539,11 @@ function convResultadoCambio(){
     ? `✅ <strong>Aprobó:</strong> se matriculará en ${NIVELES_MAT[nivelDestino]||nivelDestino} para ${matAnio}. Elegí una sección de ese nivel.`
     : `↩️ <strong>Reprobó:</strong> permanecerá en ${NIVELES_MAT[nivelDestino]||nivelDestino}. Elegí una sección de ese nivel; no tiene que ser la misma sección anterior.`;
 
+  const eleccion=matEleccionRegistrada(est);
+  const idioma=eleccion.idioma||(nivelDestino===10?est.destino_borrador?.idioma:"");
+  const tecnologia=eleccion.tecnologia||(nivelDestino===10?est.destino_borrador?.tecnologia:"");
   const opciones = (matCupos||[])
-    .filter(c=>parseInt(c.nivel || String(c.nombre||'').split('-')[0])===nivelDestino)
+    .filter(c=>Number(c.nivel)===nivelDestino && matSeccionCompatible(c,nivelDestino,idioma,tecnologia))
     .sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre)))
     .map(c=>{
       const llena = Number(c.ocupados||0) >= Number(c.max||26);
@@ -12559,7 +12552,7 @@ function convResultadoCambio(){
     });
   document.getElementById("conv-seccion").innerHTML = opciones.length
     ? '<option value="">— Seleccionar sección —</option>'+opciones.join('')
-    : '<option value="">No hay secciones configuradas para este nivel y año</option>';
+    : '<option value="">No hay secciones compatibles con la elección registrada</option>';
 }
 
 async function confirmarResolverConvocatoria(){
@@ -21678,11 +21671,9 @@ function matConfigurarNiveles(ficha){
     : ficha?.repitente && niveles.includes(actual)?actual
     : ficha?.fuente==='prematricula'?7:regular?(ficha?.archivado?actual:niveles.at(-1)):matEsperaIdiomaTec(ficha)?10:niveles.includes(guardado)?guardado:'';
   document.getElementById('mat-destino').innerHTML='';
-  document.getElementById('mat-destino-tec').innerHTML='';
+  document.getElementById('mat-destino-idioma').value=borrador?.idioma||"";
+  document.getElementById('mat-destino-tec').value=borrador?.tecnologia||"";
   matActualizarDestino(false,borrador?borrador.seccion_id:ficha?.matricula_seccion_id);
-  const tec=document.getElementById('mat-destino-tec');
-  if(!tec.disabled && borrador?.tecnologia && Array.from(tec.options).some(o=>o.value===borrador.tecnologia))
-    tec.value=borrador.tecnologia;
 }
 
 function matActualizarDestino(cambioNivel=false,seccionInicial){
@@ -21693,33 +21684,42 @@ function matActualizarDestino(cambioNivel=false,seccionInicial){
   if(cambioNivel && matAnio>matAnioActual() && actual)
     document.getElementById('mat-repitente').checked=nivel===actual;
   document.getElementById('mat-destino-wrap').style.display=nivel&&!pendiente?'':'none';
+  const idioma=document.getElementById('mat-destino-idioma');
+  const tecnologia=document.getElementById('mat-destino-tec');
+  const registrada=matEleccionRegistrada(matFichaDestino);
+  for(const [campo,valor] of [[idioma,registrada.idioma],[tecnologia,registrada.tecnologia]]){
+    campo.closest('.fg').style.display=nivel>=10?'':'none';
+    campo.disabled=nivel===11||!!valor;
+    if(campo.disabled)campo.value=valor;
+  }
   const anterior=String(seccionInicial||sel.value||'');
-  const secciones=pendiente?[]:matCupos.filter(c=>Number(c.nivel)===nivel);
+  const secciones=pendiente?[]:matCupos.filter(c=>Number(c.nivel)===nivel &&
+    matSeccionCompatible(c,nivel,idioma.value,tecnologia.value));
   sel.innerHTML='<option value="">— Elegir sección —</option>'+secciones.map(c=>
-    `<option value="${c.seccion_id}">${htmlSeguro(c.nombre)} · ${c.disponibles} libres${nivel>=10&&c.idioma==='Francés'?' · Francés':''}</option>`).join('');
+    `<option value="${c.seccion_id}">${htmlSeguro(c.nombre)} · ${c.disponibles} libres${c.idioma_matricula==='Francés'?' · Francés':''}</option>`).join('');
   if(secciones.some(c=>String(c.seccion_id)===anterior))sel.value=anterior;
   matMostrarDestino();
 }
 
 function matMostrarDestino(){
-  const sid=document.getElementById('mat-destino').value;
-  const c=matCupos.find(x=>String(x.seccion_id)===sid);
-  const superior=!!c&&Number(c.nivel)>=10;
-  for(const id of ['mat-destino-idioma-wrap','mat-destino-tec-wrap'])
-    document.getElementById(id).style.display=superior?'':'none';
-  const idioma=matFichaDestino?.idioma||matFichaDestino?.matricula_idioma;
-  const heredada=matFichaDestino?.tecnologia||matFichaDestino?.matricula_tecnologia;
-  const sel=document.getElementById('mat-destino-tec');
-  const anterior=sel.value;
-  const opciones=superior?[...new Set(['Inglés Conversacional',c.tec_b,heredada].filter(Boolean))]:[];
-  sel.innerHTML='<option value="">— Elegir tecnología —</option>'+opciones.map(t=>
-    `<option value="${htmlSeguro(t)}">${htmlSeguro(t)}</option>`).join('');
-  sel.disabled=!!heredada;
-  if(opciones.includes(heredada||anterior))sel.value=heredada||anterior;
-  document.getElementById('mat-destino-idioma').value=superior?(idioma||c.idioma||'Inglés'):'';
-  document.getElementById('mat-destino-info').textContent=c
-    ? `${c.disponibles} campos libres · ${c.repitentes_disponibles} para repitentes${superior || matAnio>=2027?` · A: ${c.disponibles_a} libres · B: ${c.disponibles_b} libres`:''}${!superior&&matAnio>=2027?' · Grupo de talleres asignado automáticamente':''}`
-    : '';
+  const nivel=Number(document.getElementById('mat-nivel').value);
+  const sel=document.getElementById('mat-destino');
+  const c=matCupos.find(x=>String(x.seccion_id)===sel.value);
+  const aviso=document.getElementById('mat-destino-info');
+  const idioma=document.getElementById('mat-destino-idioma').value;
+  const tecnologia=document.getElementById('mat-destino-tec').value;
+  if(nivel===11&&(!idioma||!tecnologia)){
+    aviso.textContent="Falta el idioma o la tecnología de décimo. Solicitá una revisión del expediente.";
+    return;
+  }
+  if(nivel>=10&&(!idioma||!tecnologia)){
+    aviso.textContent="Elegí el idioma y la tecnología para ver las secciones compatibles.";
+    return;
+  }
+  aviso.textContent=c
+    ? `${c.disponibles} campos libres · ${c.repitentes_disponibles} para repitentes${nivel>=10||matAnio>=2027?` · A: ${c.disponibles_a} libres · B: ${c.disponibles_b} libres`:''}${nivel<10&&matAnio>=2027?' · Grupo de talleres asignado automáticamente':''}`
+    : nivel>=10&&!document.getElementById('mat-convocatoria').checked&&sel.options.length===1
+      ?"No hay secciones activas para esta combinación de idioma y tecnología.":"";
 }
 let matPasoHabilitado = 1;
 
@@ -22216,9 +22216,10 @@ async function guardarMat1(){
   if(!cedula||!nombre||!ap1||!nivel){ sa("alert-mat-modal","Cédula, nombre, apellido y nivel son obligatorios.","danger"); return; }
   const convocatoria=document.getElementById("mat-convocatoria").checked;
   const seccionId=Number(document.getElementById("mat-destino").value);
+  const idioma=nivel>=10?document.getElementById("mat-destino-idioma").value:null;
   const tecnologia=nivel>=10?document.getElementById("mat-destino-tec").value:null;
-  if(!convocatoria && (!seccionId||nivel>=10&&!tecnologia)){
-    sa("alert-mat-modal","Elegí la sección y, en décimo u undécimo, la tecnología.","danger");return;
+  if(!convocatoria && (!seccionId||nivel>=10&&(!idioma||!tecnologia))){
+    sa("alert-mat-modal","Elegí una sección compatible con el idioma y la tecnología.","danger");return;
   }
   const encargados=getEncargados();
   const principales=encargados.filter(e=>e.es_principal);
@@ -22250,7 +22251,7 @@ async function guardarMat1(){
     habita_con_otro:document.getElementById("mat-habita-otro")?.value||null,
     adecuacion:document.getElementById("mat-adecuacion").value,
     tipo_ingreso:tipo, nivel_matricula:nivel,
-    convocatoria, convocatoria_manual:true, seccion_id:convocatoria?null:seccionId, tecnologia,
+    convocatoria, convocatoria_manual:true, seccion_id:convocatoria?null:seccionId, idioma, tecnologia,
     pago:document.getElementById("mat-pago").checked,
     repitente:!!document.getElementById("mat-repitente")?.checked,
     enfermedad:document.getElementById("mat-enfermedad").value,
@@ -22654,7 +22655,7 @@ async function finalizarMatricula(){
       anio:matAnio,
       convocatoria:!!matDatosGuardados.convocatoria,
       nivel_solicitado:matDatosGuardados.nivel_matricula,
-      seccion_id:matDatosGuardados.seccion_id,tecnologia:matDatosGuardados.tecnologia,
+      seccion_id:matDatosGuardados.seccion_id,idioma:matDatosGuardados.idioma,tecnologia:matDatosGuardados.tecnologia,
       repitente:matDatosGuardados.repitente,requiere_seccion:true
     });
     cerrarModal("modal-matricula");

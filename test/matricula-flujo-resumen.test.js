@@ -106,7 +106,7 @@ test("buscar una cédula archivada muestra el retiro y la última elección sin 
   const historica=matricula.match(/async function eleccionArchivada\([\s\S]*?\n\}/)[0];
   const permiso=matricula.match(/async function permisoReingreso\([\s\S]*?\n\}/)[0];
   const limpiar=matricula.match(/function limpiarCedula\([\s\S]*?\n\}/)[0];
-  const buscar=vm.runInNewContext(`${historica}\n${permiso}\n${limpiar}\n(${ruta})`,{bloqueoPendiente:async()=>null,pool:{query:async(sql,params)=>{
+  const buscar=vm.runInNewContext(`${historica}\n${permiso}\n${limpiar}\n(${ruta})`,{unirEleccionAnterior:()=>"",bloqueoPendiente:async()=>null,pool:{query:async(sql,params)=>{
     consultas.push({sql,params});
     return consultas.length===1?{rows:[{id:7,archivado:true,cedula:"001",seccion_archivo:"10-2",idioma:"Francés"}]}
       :consultas.length===2?{rows:[{idioma:"Inglés",tecnologia:"Diseño Publicitario"}]}:{rows:[]};
@@ -214,8 +214,8 @@ test("el borrado anual conserva una marca para que la matrícula no reaparezca",
 test("idioma y tecnología solo se seleccionan en décimo y se conservan en undécimo",()=>{
   assert.match(frontend,/parseInt\(nivel\)>=10 \? "" : "none"/);
   assert.match(frontend,/Undécimo conserva la elección de décimo/);
-  assert.match(matricula,/const idiomaEf=nivelDestino>=10/);
-  assert.match(matricula,/nivelDestino>=10 && secEsFrances !== estEsFrances/);
+  assert.match(matricula,/const eleccion=nivelDestino>=10/);
+  assert.match(matricula,/idiomaSeccionMatricula\(seccion,anio\)!==eleccion\.idioma/);
 });
 
 test("registro de llamadas ofrece los teléfonos del sistema y otro número",()=>{
@@ -236,4 +236,29 @@ test("cotidianos y tareas generan cuadros individuales derivados de las notas",(
   assert.match(frontend,/function imprimirResumenRubro/);
   assert.match(frontend,/id="resumen-rubro-vista"/);
   assert.match(frontend,/Primero presioná Ver resumen/);
+});
+
+test("matrícula conserva la elección de décimo y limita las secciones de 2027",()=>{
+  const vm=require("node:vm");
+  const regla=matricula.slice(matricula.indexOf("const SECCIONES_IDIOMA_2027"),matricula.indexOf("async function seccionDestinoMatricula"));
+  const grupo=matricula.match(/function subgrupoDeTecnologia\([\s\S]*?\n\}/)[0];
+  const {idiomaSeccionMatricula,elegirParaMatricula,validarEleccionSeccion}=vm.runInNewContext(
+    grupo+"\n"+regla+"\n({idiomaSeccionMatricula,elegirParaMatricula,validarEleccionSeccion})");
+  const secciones=["10-1","10-2","10-3","10-4","10-5","11-1","11-2","11-3","11-4","11-5"]
+    .map(nombre=>({nombre,nivel:Number(nombre.slice(0,2)),tec_b:"Diseño Publicitario"}));
+  const nombres=idioma=>secciones.filter(s=>idiomaSeccionMatricula(s,2027)===idioma).map(s=>s.nombre);
+  assert.deepEqual(nombres("Inglés"),["10-1","10-3","10-4","10-5","11-1","11-3","11-4"]);
+  assert.deepEqual(nombres("Francés"),["10-2","11-2"]);
+  assert.equal(idiomaSeccionMatricula({...secciones[2],idioma:"Francés"},2026),"Francés");
+
+  const ficha={idioma_heredado:"Francés",tecnologia_heredada:"Diseño Publicitario",est_idioma:"Inglés",est_tecnologia:"Matem/AMPROSA"};
+  const datos={idioma:"Inglés",tecnologia:"Matem/AMPROSA"};
+  const eleccion=elegirParaMatricula(ficha,11,datos,"Inglés");
+  assert.equal(eleccion.idioma,"Francés");
+  assert.equal(eleccion.tecnologia,"Diseño Publicitario");
+  const frances=secciones.find(s=>s.nombre==="11-2");
+  assert.equal(validarEleccionSeccion(frances,2027,eleccion),null);
+  assert.equal(validarEleccionSeccion({...frances,tec_b:"Matem/AMPROSA"},2027,eleccion).tec_conflicto,true);
+  assert.equal(validarEleccionSeccion(secciones.find(s=>s.nombre==="11-3"),2027,eleccion).idioma_conflicto,true);
+  assert.equal(elegirParaMatricula({},11,datos,"Inglés").tecnologia,null);
 });

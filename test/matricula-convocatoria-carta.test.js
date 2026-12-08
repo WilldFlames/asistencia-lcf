@@ -23,7 +23,7 @@ test("solo una convocatoria pendiente puede resolverse y usa el nivel correcto",
   assert.match(matricula,/router\.post\("\/convocatoria\/:id\/resolver"/);
   assert.match(matricula,/m\.convocatoria_estado !== "pendiente"/);
   assert.match(matricula,/resultado === "aprobado" \? parseInt\(m\.nivel_solicitado\) : parseInt\(m\.nivel_origen\)/);
-  assert.match(matricula,/parseInt\(sr\.rows\[0\]\.nivel\) !== nivelDestino/);
+  assert.match(matricula,/Number\(seccion\.nivel\)!==nivelDestino/);
   assert.match(matricula,/conflictosEnSeccion\(estudianteId,anio,seccionId,esActual,client\)/);
   assert.match(matricula,/cupo\.rows\[0\]\.c >= MAX_CUPO/);
   assert.match(matricula,/resolucion_convocatoria/);

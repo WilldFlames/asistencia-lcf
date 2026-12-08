@@ -20,6 +20,7 @@ Cronología consolidada de las entregas y correcciones disponibles. Las reglas v
 | 6 de diciembre | Migración. Se contrastó la última copia de trabajo con el repositorio local y las entregas. Las dos rutas del parche final coinciden con la base consolidada. Se preparó un solo ZIP con instrucciones permanentes y pruebas. |
 
 | 7 de diciembre | Ajustes tras la jornada de matrícula. Fecha de firma automática en compromiso, aprobación previa de Archivo y matrícula restringida, Convocatoria manual, Pago y habilitación de LCF Familias, beca por ingreso total y firma del funcionario en la carta con horario. |
+| 8 de diciembre | Matrícula 2027 filtra secciones según idioma y tecnología, conserva la elección de décimo al pasar a undécimo y valida compatibilidad también al asignar sección y al resolver Convocatoria. |
 
 ## Decisiones reemplazadas
 

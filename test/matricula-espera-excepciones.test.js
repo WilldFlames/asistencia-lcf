@@ -35,7 +35,7 @@ test('la matrícula tardía activa únicamente al estudiante al asignarle secci�
 });
 
 test('Idioma/Tecnología es la fuente oficial y la matrícula hereda A o B', () => {
-  assert.match(route, /ficha\.est_tecnologia \|\| archivo\.tecnologia \|\| ficha\.mat_tecnologia \|\| tecnologia/);
+  assert.match(route, /ficha\.tecnologia_heredada \|\| ficha\.est_tecnologia \|\| ficha\.mat_tecnologia/);
   assert.match(route, /Inglés Conversacional' THEN 'A'/);
   assert.match(route, /Diseño Publicitario','Matem\/AMPROSA'\) THEN 'B'/);
   assert.match(db, /UPDATE matricula SET subgrupo=CASE/);

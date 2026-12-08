@@ -185,7 +185,7 @@ router.get("/", canAccess, async (req, res) => {
       e.tipo_ingreso, e.nivel_matricula, it.condicion AS condicion_idioma_tecnologia,
       COALESCE(ma.completada, CASE WHEN $2 THEN e.matricula_completada ELSE false END) AS matricula_completada,
       COALESCE(ma.estado, CASE WHEN $2 AND e.matricula_completada THEN 'completa' ELSE 'pendiente' END) AS matricula_estado,
-      ma.seccion_origen_nombre, ma.pendiente_desde, ma.matricula_tardia_at,
+      ma.seccion_origen_nombre, ma.pendiente_desde, ma.matricula_tardia_at, ma.destino_borrador,
       COALESCE(ma.convocatoria,false) AS convocatoria,
       COALESCE(ma.repitente,false) AS repitente,
       ma.convocatoria_estado, ma.nivel_solicitado, ma.nivel_origen,
@@ -195,13 +195,15 @@ router.get("/", canAccess, async (req, res) => {
       ma.idioma AS matricula_idioma,
       ma.tecnologia AS matricula_tecnologia,
       ma.subgrupo AS matricula_subgrupo,
-      e.idioma, e.tecnologia,
+      e.idioma, e.tecnologia, eleccion_anterior.idioma AS idioma_heredado,
+      eleccion_anterior.tecnologia AS tecnologia_heredada,
       e.boleta_entregada,
       e.seccion_id, s.nombre AS seccion_nombre, e.created_at
     FROM estudiantes e
     LEFT JOIN secciones s ON s.id=e.seccion_id
     LEFT JOIN matricula ma ON ma.estudiante_id=e.id AND ma.anio=$1
     LEFT JOIN idioma_tecnologia_transicion it ON it.estudiante_id=e.id AND it.anio=$1
+    ${unirEleccionAnterior("$1")}
     WHERE (e.activo=true AND COALESCE(e.archivado,false)=false OR ma.reingreso_archivo=true AND ma.completada=true)
       AND COALESCE(ma.estado,'') <> 'eliminada'
       AND it.condicion IS DISTINCT FROM 'voca'
@@ -223,7 +225,7 @@ router.get("/estudiante/:id", canAccess, async (req, res) => {
       e.tipo_ingreso, e.nivel_matricula, it.condicion AS condicion_idioma_tecnologia,
       COALESCE(ma.completada, CASE WHEN $3 THEN e.matricula_completada ELSE false END) AS matricula_completada,
       COALESCE(ma.estado, CASE WHEN $3 AND e.matricula_completada THEN 'completa' ELSE 'pendiente' END) AS matricula_estado,
-      ma.seccion_origen_nombre, ma.pendiente_desde, ma.matricula_tardia_at,
+      ma.seccion_origen_nombre, ma.pendiente_desde, ma.matricula_tardia_at, ma.destino_borrador,
       COALESCE(ma.convocatoria,false) AS convocatoria,
       COALESCE(ma.repitente,false) AS repitente,
       ma.convocatoria_estado, ma.nivel_solicitado, ma.nivel_origen,
@@ -233,13 +235,15 @@ router.get("/estudiante/:id", canAccess, async (req, res) => {
       ma.idioma AS matricula_idioma,
       ma.tecnologia AS matricula_tecnologia,
       ma.subgrupo AS matricula_subgrupo,
-      e.idioma, e.tecnologia,
+      e.idioma, e.tecnologia, eleccion_anterior.idioma AS idioma_heredado,
+      eleccion_anterior.tecnologia AS tecnologia_heredada,
       e.boleta_entregada,
       e.seccion_id, s.nombre AS seccion_nombre, e.created_at
     FROM estudiantes e
     LEFT JOIN secciones s ON s.id=e.seccion_id
     LEFT JOIN matricula ma ON ma.estudiante_id=e.id AND ma.anio=$2
     LEFT JOIN idioma_tecnologia_transicion it ON it.estudiante_id=e.id AND it.anio=$2
+    ${unirEleccionAnterior("$2")}
     WHERE e.id=$1 AND (e.activo=true AND COALESCE(e.archivado,false)=false OR ma.reingreso_archivo=true AND ma.completada=true)
       AND COALESCE(ma.estado,'') <> 'eliminada'
       AND it.condicion IS DISTINCT FROM 'voca'
@@ -257,6 +261,7 @@ router.get("/cedula/:cedula", canAccess, async (req, res) => {
   // Archivo puede consultarse por cédula desde Matrícula.
   const r = await pool.query(`
     SELECT e.*, s.nombre AS seccion_nombre,s.nivel AS nivel_actual,ma.seccion_id AS matricula_seccion_id,
+      eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada,
       ma.destino_borrador,ma.firmante_autorizado,ma.pago,it.condicion AS condicion_idioma_tecnologia,
       COALESCE(ma.convocatoria,false) AS convocatoria,
       COALESCE(ma.repitente,false) AS repitente,
@@ -268,6 +273,7 @@ router.get("/cedula/:cedula", canAccess, async (req, res) => {
     LEFT JOIN secciones s ON s.id=e.seccion_id
     LEFT JOIN matricula ma ON ma.estudiante_id=e.id AND ma.anio=$2
     LEFT JOIN idioma_tecnologia_transicion it ON it.estudiante_id=e.id AND it.anio=$2
+    ${unirEleccionAnterior("$2")}
     WHERE regexp_replace(translate(e.cedula, './-' || chr(92), ''), '[[:space:]]', '', 'g')=$1
     LIMIT 2
   `, [cedula, anio]);
@@ -392,6 +398,22 @@ router.post("/guardar", canAccess, async (req, res) => {
       }
     }
 
+    if(req.body.convocatoria!==true && Number(req.body.seccion_id)>0){
+      const seccion=await seccionDestinoMatricula(client,Number(req.body.seccion_id),anioDestino);
+      if(!seccion || Number(seccion.nivel)!==Number(nivel_matricula))
+        return res.status(409).json({error:"Elegí una sección activa del nivel seleccionado."});
+      if(Number(seccion.nivel)>=10){
+        const previa=existe.rows.length?await client.query(`SELECT e.idioma AS est_idioma,e.tecnologia AS est_tecnologia,
+          ma.idioma AS mat_idioma,ma.tecnologia AS mat_tecnologia,
+          eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada
+          FROM estudiantes e LEFT JOIN matricula ma ON ma.estudiante_id=e.id AND ma.anio=$2 AND ma.estado IS DISTINCT FROM 'eliminada'
+          ${unirEleccionAnterior("$2")} WHERE e.id=$1`,[existe.rows[0].id,anioDestino]):{rows:[]};
+        const eleccion=elegirParaMatricula(previa.rows[0]||{},Number(seccion.nivel),req.body,idiomaSeccionMatricula(seccion,anioDestino));
+        const error=validarEleccionSeccion(seccion,anioDestino,eleccion);
+        if(error)return res.status(409).json(error);
+      }
+    }
+
     if(existe.rows.length){
       estId = existe.rows[0].id;
       await client.query(`
@@ -446,7 +468,7 @@ router.post("/guardar", canAccess, async (req, res) => {
     // Crear o reactivar el borrador anual. Guardar el paso 1 no equivale a
     // finalizar: la bandera completada solo cambia en /completar.
     const destino=Object.hasOwn(req.body,'seccion_id')?{
-      seccion_id:Number(req.body.seccion_id)||null,tecnologia:String(req.body.tecnologia||''),
+      seccion_id:Number(req.body.seccion_id)||null,idioma:String(req.body.idioma||''),tecnologia:String(req.body.tecnologia||''),
       nivel:Number(nivel_matricula)||null,convocatoria:req.body.convocatoria===true,repitente:repitente===true,convocatoria_manual:req.body.convocatoria_manual===true,
     }:null;
     await client.query(`INSERT INTO matricula(estudiante_id,anio,completada,estado,confirmado_por,repitente,destino_borrador,firmante_autorizado,pago)
@@ -703,7 +725,7 @@ router.post("/completar/:id", canAccess, async (req, res) => {
         ON CONFLICT (estudiante_id,anio) DO UPDATE SET
           seccion_id=NULL,seccion_nombre='',completada=true,estado='convocatoria',confirmado_por=$3,
           convocatoria=true,convocatoria_estado='pendiente',nivel_solicitado=$4,nivel_origen=$5,
-          convocatoria_resuelta_por=NULL,convocatoria_resuelta_at=NULL,destino_borrador=NULL,reingreso_archivo=$6`,
+          convocatoria_resuelta_por=NULL,convocatoria_resuelta_at=NULL,reingreso_archivo=$6`,
         [req.params.id,anio,uid,nivelDestino,nivelOrigen,reingreso]);
       if(anio === anioActivo)
         await client.query("UPDATE estudiantes SET seccion_id=NULL,matricula_completada=false WHERE id=$1", [req.params.id]);
@@ -1053,6 +1075,63 @@ function subgrupoDeTecnologia(tec){
   return null;
 }
 
+const SECCIONES_IDIOMA_2027={
+  "10-1":"Inglés","10-2":"Francés","10-3":"Inglés","10-4":"Inglés","10-5":"Inglés",
+  "11-1":"Inglés","11-2":"Francés","11-3":"Inglés","11-4":"Inglés"
+};
+
+function idiomaSeccionMatricula(seccion,anio){
+  const nivel=Number(seccion.nivel);
+  if(nivel<10)return null;
+  if(anio===2027 && (nivel===10||nivel===11))
+    return Object.hasOwn(SECCIONES_IDIOMA_2027,seccion.nombre)?SECCIONES_IDIOMA_2027[seccion.nombre]:null;
+  return seccion.idioma||"Inglés";
+}
+
+function unirEleccionAnterior(anioSql){
+  return `LEFT JOIN LATERAL (
+    SELECT anterior.idioma,anterior.tecnologia
+    FROM matricula anterior JOIN secciones origen ON origen.id=anterior.seccion_id
+    WHERE anterior.estudiante_id=e.id AND anterior.anio<${anioSql}
+      AND anterior.estado IS DISTINCT FROM 'eliminada' AND origen.nivel IN (10,11)
+      AND (NULLIF(anterior.idioma,'') IS NOT NULL OR NULLIF(anterior.tecnologia,'') IS NOT NULL)
+    ORDER BY anterior.anio DESC LIMIT 1
+  ) eleccion_anterior ON true`;
+}
+
+function elegirParaMatricula(ficha,nivel,solicitud,idiomaSeccion){
+  const idioma=ficha.idioma_heredado || ficha.est_idioma || ficha.mat_idioma;
+  const tecnologia=ficha.tecnologia_heredada || ficha.est_tecnologia || ficha.mat_tecnologia;
+  return {
+    idioma:idioma || (nivel===10?(solicitud.idioma||idiomaSeccion):null),
+    tecnologia:tecnologia || (nivel===10?(solicitud.tecnologia||null):null)
+  };
+}
+
+function validarEleccionSeccion(seccion,anio,eleccion){
+  const nivel=Number(seccion.nivel);
+  if(nivel<10)return null;
+  if(!["Inglés","Francés"].includes(eleccion.idioma) ||
+      !["Inglés Conversacional","Diseño Publicitario","Matem/AMPROSA"].includes(eleccion.tecnologia))
+    return {error:nivel===11
+      ?"Falta el idioma o la tecnología de décimo en el expediente. Solicitá una revisión antes de matricular en undécimo."
+      :"Registrá un idioma y una tecnología válidos para décimo."};
+  if(idiomaSeccionMatricula(seccion,anio)!==eleccion.idioma)
+    return {error:`La sección ${seccion.nombre} no está habilitada para ${eleccion.idioma} en este curso lectivo.`,idioma_conflicto:true};
+  if(subgrupoDeTecnologia(eleccion.tecnologia)==="B" && seccion.tec_b!==eleccion.tecnologia)
+    return {error:`La sección ${seccion.nombre} no ofrece ${eleccion.tecnologia}. Elegí otra sección.`,tec_conflicto:true};
+  return null;
+}
+
+async function seccionDestinoMatricula(db,id,anio){
+  const r=await db.query(`SELECT s.id,s.nombre,s.nivel,si.idioma,sc.tec_b
+    FROM secciones s JOIN secciones_anio sa ON sa.seccion_id=s.id AND sa.anio=$2 AND sa.activa=true
+    LEFT JOIN secciones_idioma si ON si.seccion_id=s.id AND si.anio=$2
+    LEFT JOIN secciones_config sc ON sc.seccion_id=s.id AND sc.anio=$2
+    WHERE s.id=$1`,[id,anio]);
+  return r.rows[0];
+}
+
 // ── CUPOS POR SECCIÓN PARA UN AÑO (con desglose por subgrupo A/B) ────────
 // Año actual → cuenta estudiantes activos en cada sección.
 // Año futuro → cuenta filas de matrícula de ese año.
@@ -1112,6 +1191,7 @@ router.get("/cupos/:anio", canAccess, async (req, res) => {
   const MAX_SUB = 13;
   res.json(r.rows.map(x => ({
     ...x,
+    idioma_matricula:idiomaSeccionMatricula(x,anio),
     max: MAX_CUPO,
     max_repitentes: MAX_REPITENTES,
     max_subgrupo: MAX_SUB,
@@ -1130,7 +1210,7 @@ router.get("/cupos/:anio", canAccess, async (req, res) => {
 // - Cupo máximo 26. Solo admin puede forzar por encima del cupo (forzar=true).
 async function asignarMatricula(req, db, quitarConvocatoria=false){
   const fallo=(status,body)=>({status,body});
-  const { estudiante_id, anio, seccion_id, tecnologia, forzar } = req.body;
+  const { estudiante_id, anio, seccion_id, forzar } = req.body;
   const a = parseInt(anio);
   if(!estudiante_id || !a || !seccion_id)
     return fallo(400,{ error: "estudiante_id, anio y seccion_id son requeridos" });
@@ -1157,10 +1237,10 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
   // ── Verificar cupos (excluyendo al propio estudiante) ──────────────────
   // Cupo total 26 + cupo por subgrupo 13 (aplica en 10° y 11° con tecnologías)
   const MAX_SUB = 13;
-  const secR = await db.query("SELECT s.nombre,s.nivel FROM secciones s JOIN secciones_anio sa ON sa.seccion_id=s.id WHERE s.id=$1 AND sa.anio=$2 AND sa.activa=true", [seccion_id,a]);
-  if(!secR.rows.length) return fallo(404,{ error:"Sección no encontrada." });
-  const secNombre = secR.rows[0].nombre;
-  const nivelDestino = parseInt(secR.rows[0].nivel);
+  const seccion=await seccionDestinoMatricula(db,seccion_id,a);
+  if(!seccion)return fallo(404,{error:"Sección no encontrada."});
+  const secNombre=seccion.nombre;
+  const nivelDestino=Number(seccion.nivel);
   const controlConv=await db.query(`SELECT condicion,nivel,modo_informativo,total_aplazadas,limite_institucional
     FROM convocatoria_expedientes WHERE estudiante_id=$1 AND anio=$2`,[estudiante_id,a-1]);
   const control=controlConv.rows[0];
@@ -1177,11 +1257,13 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
     }
   }
   const historial=await db.query(`SELECT e.idioma AS est_idioma,e.tecnologia AS est_tecnologia,
-      m.idioma AS mat_idioma,m.tecnologia AS mat_tecnologia,m.subgrupo AS mat_subgrupo,m.seccion_id AS mat_seccion,e.subgrupo AS est_subgrupo,e.seccion_id AS est_seccion,
+      m.idioma AS mat_idioma,m.tecnologia AS mat_tecnologia,
+      eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada,m.subgrupo AS mat_subgrupo,m.seccion_id AS mat_seccion,e.subgrupo AS est_subgrupo,e.seccion_id AS est_seccion,
       origen.nivel AS nivel_actual,e.archivado,
       COALESCE(m.repitente,false) AS repitente
-    FROM estudiantes e LEFT JOIN matricula m ON m.estudiante_id=e.id AND m.anio=$2
+    FROM estudiantes e LEFT JOIN matricula m ON m.estudiante_id=e.id AND m.anio=$2 AND m.estado IS DISTINCT FROM 'eliminada'
     LEFT JOIN secciones origen ON origen.id=e.seccion_id
+    ${unirEleccionAnterior("$2")}
     WHERE e.id=$1 AND (e.activo=true OR e.archivado=true) FOR UPDATE OF e`,[estudiante_id,a]);
   // La elección registrada en Idioma/Tecnología pertenece al estudiante y es
   // la fuente oficial. Matrícula la hereda; solo pregunta cuando aún no existe.
@@ -1190,28 +1272,20 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
   const reingreso=!!ficha.archivado;
   const permiso=reingreso?await permisoReingreso(estudiante_id,a,u,db):null;
   if(reingreso&&!permiso.puede)return fallo(409,{error:"El reingreso requiere aprobación de una auxiliar.",reingreso_requerido:true});
-  const archivo=reingreso?await eleccionArchivada(estudiante_id,a,db):{};
   if(req.body.nivel_solicitado && nivelDestino!==Number(req.body.nivel_solicitado))
     return fallo(409,{error:'La sección no corresponde al nivel seleccionado.'});
   if(!esActual && ficha.nivel_actual && (nivelDestino<Number(ficha.nivel_actual)||nivelDestino>Number(ficha.nivel_actual)+1))
     return fallo(409,{error:'La sección debe ser del nivel actual o del siguiente.'});
-  const secIdR = await db.query("SELECT idioma FROM secciones_idioma WHERE seccion_id=$1 AND anio=$2",[seccion_id,a]);
-  const secIdioma = secIdR.rows[0]?.idioma || 'Inglés';
-  const idiomaEf=nivelDestino>=10
-    ? (ficha.est_idioma || archivo.idioma || ficha.mat_idioma || secIdioma) : null;
-  const tecnologiaEf=nivelDestino>=10
-    ? (ficha.est_tecnologia || archivo.tecnologia || ficha.mat_tecnologia || tecnologia || null) : null;
-  if(nivelDestino>=10 && (!idiomaEf || !tecnologiaEf))
-    return fallo(400,{ error:`Para ${nivelDestino}° deben quedar registrados el idioma y la tecnología. En 11° se conservan automáticamente los de 10°.` });
-  const secCfgR = await db.query(
-    "SELECT tec_b FROM secciones_config WHERE seccion_id=$1 AND anio=$2", [seccion_id, a]);
-  const secTecB = secCfgR.rows[0] ? secCfgR.rows[0].tec_b : null;
-  let sub = nivelDestino>=10 ? subgrupoDeTecnologia(tecnologiaEf) : null;
-  const subPrevio=String(historial.rows[0]?.mat_subgrupo||'').toUpperCase();
+  const eleccion=nivelDestino>=10
+    ? elegirParaMatricula(ficha,nivelDestino,req.body,idiomaSeccionMatricula(seccion,a))
+    : {idioma:null,tecnologia:null};
+  const conflictoEleccion=validarEleccionSeccion(seccion,a,eleccion);
+  if(conflictoEleccion)return fallo(409,conflictoEleccion);
+  const {idioma:idiomaEf,tecnologia:tecnologiaEf}=eleccion;
+  let sub=nivelDestino>=10?subgrupoDeTecnologia(tecnologiaEf):null;
+  const subPrevio=String(ficha.mat_subgrupo||'').toUpperCase();
   const talleres=a>=2027 && nivelDestino>=7 && nivelDestino<=9;
-  const dobleIngles=nivelDestino>=10 && tecnologiaEf==='Inglés Conversacional' && secTecB==='Inglés Conversacional';
-  if(nivelDestino>=10 && (!sub || (sub==='B' && tecnologiaEf!==secTecB && !(forzar && u.rol==='admin'))))
-    return fallo(409,{error:'Seleccione una tecnología que ofrezca esta sección.',tec_conflicto:true});
+  const dobleIngles=nivelDestino>=10 && tecnologiaEf==='Inglés Conversacional' && seccion.tec_b==='Inglés Conversacional';
   if(talleres || dobleIngles){
     const grupoActual=esActual?ficha.est_subgrupo
       : subPrevio||(dobleIngles&&Number(ficha.nivel_actual)>=10?ficha.est_subgrupo:null);
@@ -1278,29 +1352,6 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
       error: `El Grupo ${sub} de esta sección ya alcanzó el máximo obligatorio (${ocupadosSub}/${MAX_SUB}). Debe seleccionar otra sección para mantener el balance 13 A / 13 B.`,
       subgrupo_lleno: true
     });
-  }
-
-  // Idioma exclusivo de la sección PARA ESE AÑO (2026: 10-3/11-3 · 2027: 10-2/11-2)
-  // Config A/B de la sección para ese año (qué tecnología B ofrece, qué talleres)
-  // Si la sección tiene configurada su tecnología B, la del estudiante debe coincidir
-  // (Inglés Conversacional siempre pasa porque es A y no aplica esta validación)
-  if(nivelDestino>=10 && tecnologiaEf && sub === 'B' && secTecB && tecnologiaEf !== secTecB && !(forzar && u.rol === "admin")){
-    return fallo(409,{
-      error: `La sección ${secNombre} ofrece "${secTecB}" como Grupo B, pero el estudiante seleccionó "${tecnologiaEf}". Cambie la tecnología del estudiante o elija otra sección.`,
-      tec_conflicto: true
-    });
-  }
-
-  // ── Validación de idioma (secciones exclusivas de Francés) ────────────
-  // Idioma efectivo del estudiante: el que viene en la asignación, o el
-  // que ya tiene registrado (digitado por la orientadora de 9°).
-  const secEsFrances = secIdioma === "Francés";
-  const estEsFrances = idiomaEf === "Francés";
-  if(nivelDestino>=10 && secEsFrances !== estEsFrances && !(forzar && u.rol === "admin")){
-    const msg = secEsFrances
-      ? `La sección ${secNombre} es EXCLUSIVA de Francés y el estudiante lleva ${idiomaEf || "idioma sin registrar"}.`
-      : `El estudiante lleva Francés y la sección ${secNombre} no es de Francés.`;
-    return fallo(409,{ error: msg + " Solo el administrador puede forzar esta asignación.", idioma_conflicto: true });
   }
 
   if(esActual){
@@ -1928,10 +1979,12 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock($1)",[anio]);
     const mr = await client.query(`SELECT m.*,e.archivado,e.idioma AS est_idioma,e.tecnologia AS est_tecnologia,
-        e.subgrupo AS est_subgrupo
+        e.subgrupo AS est_subgrupo,eleccion_anterior.idioma AS idioma_heredado,
+        eleccion_anterior.tecnologia AS tecnologia_heredada
       FROM matricula m JOIN estudiantes e ON e.id=m.estudiante_id
+      ${unirEleccionAnterior("$2")}
       WHERE m.estudiante_id=$1 AND m.anio=$2 AND COALESCE(m.estado,'') <> 'eliminada'
-        AND (e.activo=true AND COALESCE(e.archivado,false)=false OR m.reingreso_archivo=true) FOR UPDATE`, [estudianteId,anio]);
+        AND (e.activo=true AND COALESCE(e.archivado,false)=false OR m.reingreso_archivo=true) FOR UPDATE OF m,e`, [estudianteId,anio]);
     if(!mr.rows.length){ await client.query("ROLLBACK"); return res.status(404).json({ error:"Matrícula no encontrada." }); }
     const m = mr.rows[0];
     if(m.archivado && !(await permisoReingreso(estudianteId,anio,req.session.usuario,client)).puede){
@@ -1948,10 +2001,8 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
     }
     const nivelDestino = resultado === "aprobado" ? parseInt(m.nivel_solicitado) : parseInt(m.nivel_origen);
     if(!nivelDestino){ await client.query("ROLLBACK"); return res.status(409).json({ error:"La matrícula no conserva el nivel necesario para resolver la convocatoria." }); }
-    const sr = await client.query(`SELECT s.id,s.nombre,s.nivel FROM secciones s
-      JOIN secciones_anio sa ON sa.seccion_id=s.id AND sa.anio=$2 AND sa.activa=true
-      WHERE s.id=$1`, [seccionId,anio]);
-    if(!sr.rows.length || parseInt(sr.rows[0].nivel) !== nivelDestino){
+    const seccion=await seccionDestinoMatricula(client,seccionId,anio);
+    if(!seccion || Number(seccion.nivel)!==nivelDestino){
       await client.query("ROLLBACK");
       return res.status(409).json({ error:`Seleccione una sección activa de nivel ${nivelDestino} para el ${anio}.` });
     }
@@ -1969,16 +2020,19 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
       const nombres=incompatibles.map(x=>`${x.nombre||''} ${x.primer_apellido||''} ${x.segundo_apellido||''}`.replace(/\s+/g,' ').trim()).join(', ');
       return res.status(409).json({ error:`No se puede usar esa sección: existe una restricción de convivencia con ${nombres}. Seleccione otra sección o solicite aprobación de Dirección.`, restriccion:true,requiere_excepcion:true,incompatibles });
     }
-    const archivo=m.archivado?await eleccionArchivada(estudianteId,anio,client):{};
-    const idiomaEf = m.est_idioma || archivo.idioma || m.idioma || null;
-    const tecnologiaEf = m.est_tecnologia || archivo.tecnologia || m.tecnologia || null;
-    const cfgSecPre=await client.query("SELECT tec_b FROM secciones_config WHERE seccion_id=$1 AND anio=$2",[seccionId,anio]);
-    const tecB=cfgSecPre.rows[0]?.tec_b||null;
-    let subgrupoEf = m.subgrupo || m.est_subgrupo || subgrupoDeTecnologia(tecnologiaEf) || null;
-    if((anio>=2027 && nivelDestino<10)
-        || (tecnologiaEf==='Inglés Conversacional'&&tecB==='Inglés Conversacional'&&!['A','B'].includes(String(subgrupoEf||'').toUpperCase()))){
-      subgrupoEf=await balancearSubgrupos(client,esActual,seccionId,estudianteId,anio);
+    const eleccion=nivelDestino>=10
+      ? elegirParaMatricula({...m,mat_idioma:m.idioma,mat_tecnologia:m.tecnologia},nivelDestino,
+          m.destino_borrador||{},m.destino_borrador?.idioma)
+      : {idioma:null,tecnologia:null};
+    const conflictoEleccion=validarEleccionSeccion(seccion,anio,eleccion);
+    if(conflictoEleccion){
+      await client.query("ROLLBACK");
+      return res.status(409).json(conflictoEleccion);
     }
+    const {idioma:idiomaEf,tecnologia:tecnologiaEf}=eleccion;
+    let subgrupoEf=nivelDestino>=10?subgrupoDeTecnologia(tecnologiaEf):null;
+    if((anio>=2027 && nivelDestino<10) || (tecnologiaEf==="Inglés Conversacional"&&seccion.tec_b==="Inglés Conversacional"))
+      subgrupoEf=await balancearSubgrupos(client,esActual,seccionId,estudianteId,anio);
     const cupo = esActual
       ? await client.query(`SELECT COUNT(*)::int AS c,
           COUNT(*) FILTER(WHERE COALESCE(mx.repitente,false)=true)::int AS rep_c,
@@ -2015,27 +2069,13 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(409).json({ error:`El Grupo ${subgrupoEf} de esa sección alcanzó el máximo obligatorio (${cupo.rows[0].sub_c}/13). Seleccione otra sección para conservar el balance 13 A / 13 B.`, subgrupo_lleno:true });
     }
-    const idiomaSec=await client.query("SELECT idioma FROM secciones_idioma WHERE seccion_id=$1 AND anio=$2",[seccionId,anio]);
-    const secEsFrances = idiomaSec.rows[0]?.idioma === "Francés";
-    const estEsFrances = idiomaEf === "Francés";
-    if(secEsFrances !== estEsFrances && !forzar){
-      await client.query("ROLLBACK");
-      const detalle=secEsFrances
-        ? `La sección ${sr.rows[0].nombre} es exclusiva de Francés y el estudiante lleva ${idiomaEf||'idioma sin registrar'}.`
-        : `El estudiante lleva Francés y la sección ${sr.rows[0].nombre} no es de Francés.`;
-      return res.status(409).json({ error:detalle+" Seleccione otra sección.",idioma_conflicto:true });
-    }
-    if(subgrupoEf === 'B' && tecB && tecnologiaEf && tecnologiaEf !== tecB && !forzar){
-      await client.query("ROLLBACK");
-      return res.status(409).json({ error:`La sección ${sr.rows[0].nombre} ofrece “${tecB}” para el Grupo B, pero el estudiante tiene “${tecnologiaEf}”. Seleccione otra sección.`,tec_conflicto:true });
-    }
     const estado = resultado === "aprobado" ? "convocatoria_aprobada" : "convocatoria_reprobada";
     await client.query(`UPDATE matricula SET seccion_id=$1,seccion_nombre=$2,
       estado=$3,completada=true,convocatoria_estado=$4,
       idioma=COALESCE($5,idioma),tecnologia=COALESCE($6,tecnologia),subgrupo=COALESCE($7,subgrupo),
-      convocatoria_resuelta_por=$8,convocatoria_resuelta_at=NOW()
+      convocatoria_resuelta_por=$8,convocatoria_resuelta_at=NOW(),destino_borrador=NULL
       WHERE estudiante_id=$9 AND anio=$10`,
-      [seccionId,sr.rows[0].nombre,estado,resultado,idiomaEf,tecnologiaEf,subgrupoEf,
+      [seccionId,seccion.nombre,estado,resultado,idiomaEf,tecnologiaEf,subgrupoEf,
        req.session.usuario.id,estudianteId,anio]);
     if(esActual){
       await client.query(`UPDATE estudiantes SET seccion_id=$1,nivel_matricula=$2,activo=true,archivado=false,
@@ -2046,11 +2086,11 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
     await client.query(`INSERT INTO historial_estudiante
       (estudiante_id,tipo,valor_anterior,valor_nuevo,justificacion,usuario_id)
       VALUES ($1,'resolucion_convocatoria','Convocatoria pendiente',$2,$3,$4)`,
-      [estudianteId,`${resultado} - ${sr.rows[0].nombre}`,
+      [estudianteId,`${resultado} - ${seccion.nombre}`,
        resultado === "aprobado" ? `Avanza al nivel ${nivelDestino}` : `Permanece en el nivel ${nivelDestino}`,
        req.session.usuario.id]);
     await client.query("COMMIT");
-    res.json({ ok:true,resultado,nivel:nivelDestino,seccion_id:seccionId,seccion_nombre:sr.rows[0].nombre });
+    res.json({ ok:true,resultado,nivel:nivelDestino,seccion_id:seccionId,seccion_nombre:seccion.nombre });
   } catch(e) {
     try{ await client.query("ROLLBACK"); }catch{}
     console.error("Resolver convocatoria:",e);
@@ -2244,12 +2284,17 @@ router.put("/idioma-tecnologia/:id", canEditarIdiomaTec, async (req, res) => {
   const anioActivo=await obtenerAnioActivo();
   // En noveno no se cambia el subgrupo vigente: A/B corresponde al próximo
   // curso y se materializa en la reserva de matrícula 10°.
-  await pool.query(`UPDATE estudiantes SET idioma=$1, tecnologia=$2 WHERE id=$3`,
+  const actualizada=await pool.query(`UPDATE estudiantes e SET idioma=$1, tecnologia=$2
+    FROM secciones s WHERE e.id=$3 AND s.id=e.seccion_id AND s.nivel=9
+      AND e.activo=true AND COALESCE(e.archivado,false)=false RETURNING e.id`,
     [idioma||null,tecnologia||null,req.params.id]);
+  if(!actualizada.rows.length)
+    return res.status(409).json({error:"La elección se registra en noveno. En décimo y undécimo se conserva la del expediente."});
   // Si ya existía una reserva del próximo curso, se sincroniza para que el
   // conteo por sección no conserve una elección anterior.
   await pool.query(`UPDATE matricula SET idioma=$1,tecnologia=$2,subgrupo=$3
-    WHERE estudiante_id=$4 AND anio>$5 AND COALESCE(estado,'')<>'eliminada'`,
+    WHERE estudiante_id=$4 AND anio=$5+1 AND COALESCE(estado,'')<>'eliminada'
+      AND seccion_id IN (SELECT id FROM secciones WHERE nivel=10)`,
     [idioma||null,tecnologia||null,subgrupo,req.params.id,anioActivo]);
   res.json({ ok: true });
 });
