@@ -12286,10 +12286,10 @@ function asignarCuposInfo(){
   }
 }
 
-function matEleccionRegistrada(ficha){
+function matEleccionRegistrada(ficha,nivel){
   return {
-    idioma:ficha?.idioma_heredado||ficha?.idioma||ficha?.matricula_idioma||"",
-    tecnologia:ficha?.tecnologia_heredada||ficha?.tecnologia||ficha?.matricula_tecnologia||""
+    idioma:(nivel===11&&ficha?.idioma_paso_11)||ficha?.idioma_heredado||ficha?.idioma||ficha?.matricula_idioma||"",
+    tecnologia:(nivel===11&&ficha?.tecnologia_paso_11)||ficha?.tecnologia_heredada||ficha?.tecnologia||ficha?.matricula_tecnologia||""
   };
 }
 
@@ -12382,7 +12382,7 @@ async function abrirAsignarSeccion(id, nombre, nivel){
   fgIdi.style.display = parseInt(nivel)>=10 ? "" : "none";
   const idiomaSel=document.getElementById("asignar-sec-idioma");
   const tecnologiaSel=document.getElementById("asignar-sec-tec");
-  const registrada=matEleccionRegistrada(est);
+  const registrada=matEleccionRegistrada(est,Number(nivel));
   idiomaSel.value=registrada.idioma;
   tecnologiaSel.value=registrada.tecnologia;
   idiomaSel.disabled=Number(nivel)===11||!!registrada.idioma;
@@ -12541,7 +12541,7 @@ function convResultadoCambio(){
     ? `✅ <strong>Aprobó:</strong> se matriculará en ${NIVELES_MAT[nivelDestino]||nivelDestino} para ${matAnio}. Elegí una sección de ese nivel.`
     : `↩️ <strong>Reprobó:</strong> permanecerá en ${NIVELES_MAT[nivelDestino]||nivelDestino}. Elegí una sección de ese nivel; no tiene que ser la misma sección anterior.`;
 
-  const eleccion=matEleccionRegistrada(est);
+  const eleccion=matEleccionRegistrada(est,nivelDestino);
   const idioma=eleccion.idioma||(nivelDestino===10?est.destino_borrador?.idioma:"");
   const tecnologia=eleccion.tecnologia||(nivelDestino===10?est.destino_borrador?.tecnologia:"");
   const opciones = (matCupos||[])
@@ -21692,7 +21692,7 @@ function matActualizarDestino(cambioNivel=false,seccionInicial){
   document.getElementById('mat-destino-wrap').style.display=nivel&&!pendiente?'':'none';
   const idioma=document.getElementById('mat-destino-idioma');
   const tecnologia=document.getElementById('mat-destino-tec');
-  const registrada=matEleccionRegistrada(matFichaDestino);
+  const registrada=matEleccionRegistrada(matFichaDestino,nivel);
   for(const [campo,valor] of [[idioma,registrada.idioma],[tecnologia,registrada.tecnologia]]){
     campo.closest('.fg').style.display=nivel>=10?'':'none';
     campo.disabled=nivel===11||!!valor;
