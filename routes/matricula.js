@@ -1,4 +1,5 @@
 const router = require("express").Router();
+const bcrypt = require("bcryptjs");
 const { pool } = require("../db");
 const { requireAuth } = require("../middleware/auth");
 const { obtenerAnioActivo, obtenerCalendario, obtenerRangoPeriodo } = require("../utils/lectivo");
@@ -63,6 +64,40 @@ async function condicionIdiomaTec(estudianteId,anio,db=pool){
 
 const esAuxiliarReingreso=u=>u?.rol==="auxiliar";
 
+function limpiarCedula(cedula){
+  return String(cedula??"").replace(/[\s\-./\\]/g,"");
+}
+
+async function habilitarFamiliasMatricula(db,estudianteId,anio,uid){
+  const r=await db.query(`SELECT enc.cedula FROM matricula m
+    LEFT JOIN encargados enc ON enc.estudiante_id=m.estudiante_id AND enc.es_principal=true
+    WHERE m.estudiante_id=$1 AND m.anio=$2 AND m.completada=true AND m.pago=true`,[estudianteId,anio]);
+  if(!r.rows.length)return null;
+  const cedula=limpiarCedula(r.rows[0].cedula);
+  if(!cedula)return "sin_principal";
+  const actual=await db.query("SELECT activo,servicio_habilitado FROM padres_acceso WHERE cedula=$1 FOR UPDATE",[cedula]);
+  if(actual.rows.length && actual.rows[0].activo!==true)return "bloqueado";
+  if(actual.rows[0]?.servicio_habilitado)return "ya_activado";
+  if(actual.rows.length){
+    await db.query(`UPDATE padres_acceso SET servicio_habilitado=true,
+      servicio_habilitado_at=NOW(),servicio_habilitado_por=$2,
+      servicio_deshabilitado_at=NULL,servicio_deshabilitado_por=NULL WHERE cedula=$1`,[cedula,uid]);
+    return "activado";
+  }
+  const hash=await bcrypt.hash(cedula,10);
+  const activado=await db.query(`INSERT INTO padres_acceso
+    (cedula,password_hash,primer_login,activo,servicio_habilitado,servicio_habilitado_at,servicio_habilitado_por)
+    VALUES($1,$2,true,true,true,NOW(),$3)
+    ON CONFLICT(cedula) DO UPDATE SET servicio_habilitado=true,
+      servicio_habilitado_at=NOW(),servicio_habilitado_por=$3,
+      servicio_deshabilitado_at=NULL,servicio_deshabilitado_por=NULL
+    WHERE padres_acceso.activo=true AND padres_acceso.servicio_habilitado IS DISTINCT FROM true
+    RETURNING cedula`,[cedula,hash,uid]);
+  if(activado.rows.length)return "activado";
+  const vigente=await db.query("SELECT activo FROM padres_acceso WHERE cedula=$1",[cedula]);
+  return vigente.rows[0]?.activo===true?"ya_activado":"bloqueado";
+}
+
 async function eleccionArchivada(id,anio,db=pool){
   const ultima=await db.query(`SELECT m.idioma,m.tecnologia
     FROM matricula m JOIN secciones s ON s.id=m.seccion_id
@@ -73,7 +108,6 @@ async function eleccionArchivada(id,anio,db=pool){
 }
 
 async function permisoReingreso(estudianteId,anio,u,db=pool){
-  if(esAuxiliarReingreso(u))return {puede:true};
   const r=await db.query(`SELECT sr.id,sr.estado,sr.decidida_por,sr.nota
     FROM solicitudes_reingreso_matricula sr JOIN estudiantes e ON e.id=sr.estudiante_id
     WHERE sr.estudiante_id=$1 AND sr.anio=$2 AND sr.solicitada_por=$3
@@ -93,8 +127,8 @@ router.get("/reingresos/:anio",canAccess,async(req,res)=>{
     FROM solicitudes_reingreso_matricula sr
     JOIN estudiantes e ON e.id=sr.estudiante_id JOIN usuarios u ON u.id=sr.solicitada_por
     WHERE sr.anio=$1 AND sr.estado='pendiente' AND e.archivado=true
-      AND sr.retiro_en IS NOT DISTINCT FROM e.fecha_retiro
-    ORDER BY sr.id`,[anio]);
+      AND sr.retiro_en IS NOT DISTINCT FROM e.fecha_retiro AND sr.solicitada_por<>$2
+    ORDER BY sr.id`,[anio,req.session.usuario.id]);
   res.set("Cache-Control","no-store").json(r.rows);
 });
 
@@ -136,9 +170,9 @@ router.put("/reingresos/:id",canAccess,async(req,res)=>{
   const r=await pool.query(`UPDATE solicitudes_reingreso_matricula sr
     SET estado=$2,decidida_por=$3,decidida_en=NOW(),nota=$4
     FROM estudiantes e WHERE sr.id=$1 AND sr.estado='pendiente' AND e.id=sr.estudiante_id
-      AND e.archivado=true AND sr.retiro_en IS NOT DISTINCT FROM e.fecha_retiro
+      AND e.archivado=true AND sr.retiro_en IS NOT DISTINCT FROM e.fecha_retiro AND sr.solicitada_por<>$3
     RETURNING sr.estado`,[id,estado,u.id,nota||null]);
-  if(!r.rows.length)return res.status(409).json({error:"La solicitud ya fue atendida o el expediente cambió."});
+  if(!r.rows.length)return res.status(409).json({error:"La solicitud requiere otra auxiliar o ya dejó de estar pendiente."});
   res.json(r.rows[0]);
 });
 
@@ -216,13 +250,14 @@ router.get("/estudiante/:id", canAccess, async (req, res) => {
 // ── CARGAR POR CÉDULA (busca en estudiantes y prematrícula) ──────────
 router.get("/cedula/:cedula", canAccess, async (req, res) => {
   res.set("Cache-Control","no-store");
-  const cedula = req.params.cedula.trim();
+  const cedula = limpiarCedula(req.params.cedula);
+  if(!cedula)return res.status(400).json({error:"Ingresá una cédula válida."});
   const anio = parseInt(req.query.anio) || await obtenerAnioActivo();
 
   // Archivo puede consultarse por cédula desde Matrícula.
   const r = await pool.query(`
     SELECT e.*, s.nombre AS seccion_nombre,s.nivel AS nivel_actual,ma.seccion_id AS matricula_seccion_id,
-      ma.destino_borrador,ma.firmante_autorizado,it.condicion AS condicion_idioma_tecnologia,
+      ma.destino_borrador,ma.firmante_autorizado,ma.pago,it.condicion AS condicion_idioma_tecnologia,
       COALESCE(ma.convocatoria,false) AS convocatoria,
       COALESCE(ma.repitente,false) AS repitente,
       ma.convocatoria_estado, ma.nivel_solicitado, ma.nivel_origen,
@@ -233,11 +268,15 @@ router.get("/cedula/:cedula", canAccess, async (req, res) => {
     LEFT JOIN secciones s ON s.id=e.seccion_id
     LEFT JOIN matricula ma ON ma.estudiante_id=e.id AND ma.anio=$2
     LEFT JOIN idioma_tecnologia_transicion it ON it.estudiante_id=e.id AND it.anio=$2
-    WHERE e.cedula=$1 AND (e.activo=true OR e.archivado=true)
+    WHERE regexp_replace(translate(e.cedula, './-' || chr(92), ''), '[[:space:]]', '', 'g')=$1
+    LIMIT 2
   `, [cedula, anio]);
 
+  if(r.rows.length>1)return res.status(409).json({error:"Hay más de un expediente con esa cédula. Solicitá revisión a Administración."});
   if(r.rows.length){
     const ficha=r.rows[0];
+    const bloqueo=await bloqueoPendiente(ficha.id,anio);
+    if(bloqueo)return res.json({fuente:"matricula_restringida",bloqueo});
     if(ficha.archivado){
       const eleccion=await eleccionArchivada(ficha.id,anio);
       const permiso=await permisoReingreso(ficha.id,anio,req.session.usuario);
@@ -268,7 +307,8 @@ router.get("/cedula/:cedula", canAccess, async (req, res) => {
         pe.fecha_nacimiento AS enc_fecha_nac
       FROM prematricula pm
       LEFT JOIN prematricula_encargado pe ON pe.prematricula_id=pm.id
-      WHERE pm.cedula=$1
+      WHERE regexp_replace(translate(pm.cedula, './-' || chr(92), ''), '[[:space:]]', '', 'g')=$1
+      ORDER BY pm.id DESC LIMIT 1
     `, [cedula]);
     if(p.rows.length) return res.json({ fuente:"prematricula", ...p.rows[0] });
   } catch(e) { console.error("matricula GET /cedula prematricula:", e.message); }
@@ -280,13 +320,14 @@ router.get("/cedula/:cedula", canAccess, async (req, res) => {
 router.post("/guardar", canAccess, async (req, res) => {
   try {
   const {
-    cedula, nombre, primer_apellido, segundo_apellido, fecha_nacimiento,
+    cedula:cedulaIngresada, nombre, primer_apellido, segundo_apellido, fecha_nacimiento,
     sexo, nacionalidad, correo, institucion_procedencia,
     provincia, canton, distrito, direccion_exacta,
     habita_con, habita_con_otro, adecuacion, tipo_ingreso, nivel_matricula,
     enfermedad, medicamento, telefonos_emergencia, encargados, anio, repitente
   } = req.body;
 
+  const cedula=limpiarCedula(cedulaIngresada);
   if(!cedula||!nombre||!primer_apellido)
     return res.status(400).json({ error:"Datos incompletos." });
 
@@ -298,7 +339,7 @@ router.post("/guardar", canAccess, async (req, res) => {
     return res.status(400).json({ error:"La matrícula debe tener al menos un encargado." });
   if(principales.length !== 1)
     return res.status(400).json({ error:"Debe designar exactamente un encargado principal." });
-  if(!String(principales[0].cedula||"").trim() || !String(principales[0].primer_apellido||"").trim())
+  if(!limpiarCedula(principales[0].cedula) || !String(principales[0].primer_apellido||"").trim())
     return res.status(400).json({ error:"El encargado principal debe tener cédula, nombre y primer apellido." });
 
   const autorizados = Array.isArray(encargados)
@@ -307,9 +348,9 @@ router.post("/guardar", canAccess, async (req, res) => {
   const autorizado = autorizados[0];
   if(autorizados.length > 1 || autorizado?.es_principal === true)
     return res.status(400).json({error:"Seleccioná solo un encargado adicional como autorizado para firmar."});
-  if(autorizado && (!String(autorizado.cedula||"").trim() ||
+  if(autorizado && (!limpiarCedula(autorizado.cedula) ||
     !String(autorizado.nombre||"").trim() || !String(autorizado.primer_apellido||"").trim() ||
-    encargadosValidos.some(e=>e!==autorizado && String(e.cedula||"").trim()===String(autorizado.cedula).trim())))
+    encargadosValidos.some(e=>e!==autorizado && limpiarCedula(e.cedula)===limpiarCedula(autorizado.cedula))))
     return res.status(400).json({error:"El encargado autorizado debe tener cédula propia, nombre y primer apellido."});
   const firmante = autorizado ? {
     cedula:String(autorizado.cedula).trim(), nombre:String(autorizado.nombre).trim(),
@@ -327,60 +368,68 @@ router.post("/guardar", canAccess, async (req, res) => {
     return res.status(500).json({ error: "Columnas de matrícula no encontradas en BD. Reiniciá el servidor para aplicar la migración." });
   }
 
-  const existe = await pool.query("SELECT id,archivado FROM estudiantes WHERE cedula=$1", [cedula]);
-  let estId;
-
-  const anioDestino = parseInt(anio) || await obtenerAnioActivo();
-  if(existe.rows[0]?.archivado && !(await permisoReingreso(existe.rows[0].id,anioDestino,req.session.usuario)).puede)
-    return res.status(409).json({error:"Estudiante en Archivo. Solicitá aprobación de reingreso a una auxiliar."});
-  if(existe.rows.length){
-    if((await condicionIdiomaTec(existe.rows[0].id,anioDestino)).voca)
-      return res.status(409).json({error:"Estudiante marcado VOCA para este año."});
-    const bloqueo=await bloqueoPendiente(existe.rows[0].id,anioDestino);
-    if(bloqueo) return res.status(423).json({error:`MATRÍCULA RESTRINGIDA. Motivo: ${bloqueo.motivo}. Se requiere autorización de Dirección para continuar.`,matricula_restringida:true,bloqueo});
-  }
-
-  if(existe.rows.length){
-    estId = existe.rows[0].id;
-    await pool.query(`
-      UPDATE estudiantes SET
-        nombre=$1, primer_apellido=$2, segundo_apellido=$3, fecha_nacimiento=$4,
-        sexo=$5, nacionalidad=$6, correo=$7, institucion_procedencia=$8,
-        provincia=$9, canton=$10, distrito=$11, direccion_exacta=$12,
-        habita_con=$13, habita_con_otro=$14, adecuacion=$15, tipo_ingreso=$16,
-        nivel_matricula=$17, enfermedad=$18, medicamento=$19,
-        telefonos_emergencia=$20, activo=true
-      WHERE id=$21
-    `, [nombre, primer_apellido, segundo_apellido, fecha_nacimiento||null,
-        sexo||null, nacionalidad||null, correo||null, institucion_procedencia||null,
-        provincia||null, canton||null, distrito||null, direccion_exacta||null,
-        habita_con||null, habita_con_otro||null, adecuacion||'ninguna',
-        tipo_ingreso||'regular', nivel_matricula||null,
-        enfermedad||null, medicamento||null, telefonos_emergencia||null, estId]);
-  } else {
-    const r = await pool.query(`
-      INSERT INTO estudiantes
-        (cedula, nombre, primer_apellido, segundo_apellido, fecha_nacimiento,
-         sexo, nacionalidad, correo, institucion_procedencia,
-         provincia, canton, distrito, direccion_exacta,
-         habita_con, habita_con_otro, adecuacion, tipo_ingreso, nivel_matricula,
-         enfermedad, medicamento, telefonos_emergencia, activo)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,true)
-      RETURNING id
-    `, [cedula, nombre, primer_apellido, segundo_apellido, fecha_nacimiento||null,
-        sexo||null, nacionalidad||null, correo||null, institucion_procedencia||null,
-        provincia||null, canton||null, distrito||null, direccion_exacta||null,
-        habita_con||null, habita_con_otro||null, adecuacion||'ninguna',
-        tipo_ingreso||'regular', nivel_matricula||null,
-        enfermedad||null, medicamento||null, telefonos_emergencia||null]);
-    estId = r.rows[0].id;
-  }
-
-  // Guardar los encargados y la firma anual en la misma transacción.
   const client = await pool.connect();
+  let guardada=false;
   try {
     await client.query("BEGIN");
-    await client.query("SELECT id FROM estudiantes WHERE id=$1 FOR UPDATE", [estId]);
+    const existe = await client.query(`SELECT id,archivado FROM estudiantes
+      WHERE regexp_replace(translate(cedula, './-' || chr(92), ''), '[[:space:]]', '', 'g')=$1 LIMIT 2 FOR UPDATE`,[cedula]);
+    if(existe.rows.length>1)return res.status(409).json({error:"Hay más de un expediente con esa cédula. Solicitá revisión a Administración."});
+    let estId;
+
+    const anioActivo=await obtenerAnioActivo(client);
+    const anioDestino = parseInt(anio) || anioActivo;
+    if(existe.rows[0]?.archivado && !(await permisoReingreso(existe.rows[0].id,anioDestino,req.session.usuario,client)).puede)
+      return res.status(409).json({error:"Estudiante en Archivo. Solicitá aprobación de reingreso a una auxiliar.",reingreso_requerido:true});
+    if(existe.rows.length){
+      if((await condicionIdiomaTec(existe.rows[0].id,anioDestino,client)).voca)
+        return res.status(409).json({error:"Estudiante marcado VOCA para este año."});
+      const bloqueo=await bloqueoPendiente(existe.rows[0].id,anioDestino,client);
+      if(bloqueo) return res.status(423).json({error:`MATRÍCULA RESTRINGIDA. Motivo: ${bloqueo.motivo}. Se requiere autorización de Dirección para continuar.`,matricula_restringida:true,bloqueo});
+      if(req.body.convocatoria!==true && Number(req.body.seccion_id)>0){
+        const convivencia=await validarConvivencia(existe.rows[0].id,anioDestino,Number(req.body.seccion_id),anioDestino===anioActivo,client);
+        if(convivencia.error)return res.status(409).json(convivencia.error);
+      }
+    }
+
+    if(existe.rows.length){
+      estId = existe.rows[0].id;
+      await client.query(`
+        UPDATE estudiantes SET
+          nombre=$1, primer_apellido=$2, segundo_apellido=$3, fecha_nacimiento=$4,
+          sexo=$5, nacionalidad=$6, correo=$7, institucion_procedencia=$8,
+          provincia=$9, canton=$10, distrito=$11, direccion_exacta=$12,
+          habita_con=$13, habita_con_otro=$14, adecuacion=$15, tipo_ingreso=$16,
+          nivel_matricula=$17, enfermedad=$18, medicamento=$19,
+          telefonos_emergencia=$20, activo=CASE WHEN archivado THEN activo ELSE true END
+        WHERE id=$21
+      `, [nombre, primer_apellido, segundo_apellido, fecha_nacimiento||null,
+          sexo||null, nacionalidad||null, correo||null, institucion_procedencia||null,
+          provincia||null, canton||null, distrito||null, direccion_exacta||null,
+          habita_con||null, habita_con_otro||null, adecuacion||'ninguna',
+          tipo_ingreso||'regular', nivel_matricula||null,
+          enfermedad||null, medicamento||null, telefonos_emergencia||null, estId]);
+    } else {
+      const r = await client.query(`
+        INSERT INTO estudiantes
+          (cedula, nombre, primer_apellido, segundo_apellido, fecha_nacimiento,
+           sexo, nacionalidad, correo, institucion_procedencia,
+           provincia, canton, distrito, direccion_exacta,
+           habita_con, habita_con_otro, adecuacion, tipo_ingreso, nivel_matricula,
+           enfermedad, medicamento, telefonos_emergencia, activo)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,true)
+        RETURNING id
+      `, [cedula, nombre, primer_apellido, segundo_apellido, fecha_nacimiento||null,
+          sexo||null, nacionalidad||null, correo||null, institucion_procedencia||null,
+          provincia||null, canton||null, distrito||null, direccion_exacta||null,
+          habita_con||null, habita_con_otro||null, adecuacion||'ninguna',
+          tipo_ingreso||'regular', nivel_matricula||null,
+          enfermedad||null, medicamento||null, telefonos_emergencia||null]);
+      estId = r.rows[0].id;
+    }
+
+    // Guardar los encargados y la firma anual en la misma transacción.
+
     await client.query("DELETE FROM encargados WHERE estudiante_id=$1", [estId]);
     for(const e of encargadosValidos){
       await client.query(`
@@ -398,23 +447,25 @@ router.post("/guardar", canAccess, async (req, res) => {
     // finalizar: la bandera completada solo cambia en /completar.
     const destino=Object.hasOwn(req.body,'seccion_id')?{
       seccion_id:Number(req.body.seccion_id)||null,tecnologia:String(req.body.tecnologia||''),
-      nivel:Number(nivel_matricula)||null,convocatoria:req.body.convocatoria===true,repitente:repitente===true,
+      nivel:Number(nivel_matricula)||null,convocatoria:req.body.convocatoria===true,repitente:repitente===true,convocatoria_manual:req.body.convocatoria_manual===true,
     }:null;
-    await client.query(`INSERT INTO matricula(estudiante_id,anio,completada,estado,confirmado_por,repitente,destino_borrador,firmante_autorizado)
-      VALUES($1,$2,false,'pendiente',$3,$4,$5::jsonb,$6::jsonb)
+    await client.query(`INSERT INTO matricula(estudiante_id,anio,completada,estado,confirmado_por,repitente,destino_borrador,firmante_autorizado,pago)
+      VALUES($1,$2,false,'pendiente',$3,$4,$5::jsonb,$6::jsonb,COALESCE($8,false))
       ON CONFLICT(estudiante_id,anio) DO UPDATE SET
         estado=CASE WHEN matricula.estado='eliminada' THEN 'pendiente' ELSE matricula.estado END,
-        confirmado_por=$3,repitente=CASE WHEN matricula.seccion_id IS NULL THEN $4 ELSE matricula.repitente END,
+        confirmado_por=CASE WHEN matricula.completada THEN matricula.confirmado_por ELSE $3 END,repitente=CASE WHEN matricula.seccion_id IS NULL THEN $4 ELSE matricula.repitente END,
         destino_borrador=COALESCE($5::jsonb,matricula.destino_borrador),
-        firmante_autorizado=CASE WHEN $7 OR matricula.estado='eliminada' THEN $6::jsonb ELSE matricula.firmante_autorizado END`,
-      [estId,anioDestino,uid,repitente===true,destino?JSON.stringify(destino):null,firmante?JSON.stringify(firmante):null,actualizarFirmante]);
+        firmante_autorizado=CASE WHEN $7 OR matricula.estado='eliminada' THEN $6::jsonb ELSE matricula.firmante_autorizado END,
+        pago=COALESCE($8,CASE WHEN matricula.estado='eliminada' THEN false ELSE matricula.pago END)`,
+      [estId,anioDestino,uid,repitente===true,destino?JSON.stringify(destino):null,firmante?JSON.stringify(firmante):null,actualizarFirmante,typeof req.body.pago==="boolean"?req.body.pago:null]);
     await client.query("COMMIT");
-  } catch(e) {
-    await client.query("ROLLBACK");
-    throw e;
-  } finally { client.release(); }
-
-  res.json({ ok:true, estudiante_id: estId });
+    guardada=true;
+    res.json({ ok:true, estudiante_id: estId });
+  } finally {
+    // También cierra la transacción cuando una validación devuelve un error.
+    try{if(!guardada)await client.query("ROLLBACK");}
+    finally{client.release();}
+  }
   } catch(err) {
     console.error('guardar matricula error:', err.message);
     return res.status(500).json({ error: err.message });
@@ -431,9 +482,9 @@ router.post("/beca-comedor", canAccess, async (req, res) => {
   const personas=Number(personas_hogar);
   if(!Number.isInteger(personas)||personas<1||personas>20)
     return res.status(400).json({error:"Indique entre 1 y 20 personas en el hogar."});
-  if(!Array.isArray(integrantes)||integrantes.length!==personas)
+  if(integrantes!==undefined && (!Array.isArray(integrantes)||integrantes.length!==personas))
     return res.status(400).json({error:"Complete un registro por cada persona del hogar."});
-  const familia=integrantes.map(p=>({
+  const familia=(integrantes||[]).map(p=>({
     nombre:String(p?.nombre??'').trim(),
     identificacion:String(p?.identificacion??'').trim(),
     parentesco:String(p?.parentesco??'').trim(),
@@ -444,9 +495,11 @@ router.post("/beca-comedor", canAccess, async (req, res) => {
   if(familia.some(p=>!p.nombre||!p.parentesco||!Number.isFinite(p.ingreso)||p.ingreso<0||p.ingreso>9999999999
     || (p.edad!==null&&(!Number.isInteger(p.edad)||p.edad<0||p.edad>130))))
     return res.status(400).json({error:"Revise nombre, parentesco, edad e ingreso por persona. Puede indicar ₡0 si no recibe ingresos."});
-  const ingreso=familia.reduce((total,p)=>total+Math.round(p.ingreso*100),0)/100;
-  if(ingreso>=10000000000)
-    return res.status(400).json({error:"El total de ingresos excede el monto permitido."});
+  const total=req.body.ingreso_mensual;
+  const ingreso=familia.length?familia.reduce((suma,p)=>suma+Math.round(p.ingreso*100),0)/100
+    : total==null||String(total).trim()===""?NaN:Math.round(Number(total)*100)/100;
+  if(!Number.isFinite(ingreso)||ingreso<0||ingreso>=10000000000)
+    return res.status(400).json({error:"Ingresá un total mensual válido entre ₡0 y ₡9.999.999.999,99."});
   const percapita = personas > 0 ? ingreso/personas : ingreso;
 
   let clasificacion, resolucion;
@@ -561,8 +614,21 @@ router.post("/bloqueos", puedeGestionarBloqueos, async (req,res)=>{
   await pool.query(`INSERT INTO bloqueos_matricula(anio,estudiante_id,motivo,activo,creado_por,creado_at,autorizado_por,autorizado_at,autorizacion_nota,levantado_por,levantado_at)
     VALUES($1,$2,$3,true,$4,NOW(),NULL,NULL,NULL,NULL,NULL)
     ON CONFLICT(anio,estudiante_id) DO UPDATE SET motivo=EXCLUDED.motivo,activo=true,creado_por=EXCLUDED.creado_por,
-      creado_at=NOW(),autorizado_por=NULL,autorizado_at=NULL,autorizacion_nota=NULL,levantado_por=NULL,levantado_at=NULL`,
+      creado_at=NOW(),autorizado_por=NULL,autorizado_at=NULL,autorizacion_nota=NULL,levantado_por=NULL,levantado_at=NULL,solicitud_autorizacion=NULL`,
     [anio,estudianteId,motivo,req.session.usuario.id]);
+  res.json({ok:true});
+});
+
+router.post("/bloqueos/:id/solicitar", canAccess, async (req,res)=>{
+  const id=Number(req.params.id), anio=Number(req.body?.anio);
+  const motivo=String(req.body?.motivo||"").trim();
+  if(!Number.isSafeInteger(id)||id<1||!Number.isInteger(anio)||!motivo||motivo.length>500)
+    return res.status(400).json({error:"Indicá un motivo de hasta 500 caracteres."});
+  const r=await pool.query(`UPDATE bloqueos_matricula SET solicitud_autorizacion=
+      COALESCE(solicitud_autorizacion,jsonb_build_object('solicitada_por',$3::int,'motivo',$4::text,'solicitada_at',NOW()))
+    WHERE id=$1 AND anio=$2 AND activo=true AND autorizado_at IS NULL RETURNING id`,
+    [id,anio,req.session.usuario.id,motivo]);
+  if(!r.rows.length)return res.status(409).json({error:"La matrícula ya no tiene una restricción pendiente."});
   res.json({ok:true});
 });
 
@@ -584,102 +650,108 @@ router.delete("/bloqueos/:id", puedeGestionarBloqueos, async (req,res)=>{
 
 // ── COMPLETAR MATRÍCULA ───────────────────────────────────────────────
 router.post("/completar/:id", canAccess, async (req, res) => {
-  const anioActivo = await obtenerAnioActivo();
-  const anio = parseInt(req.body?.anio || req.query.anio) || anioActivo;
-  let convocatoria = req.body?.convocatoria === true;
-  let nivelSolicitado = parseInt(req.body?.nivel_solicitado) || null;
-  const uid = req.session.usuario.id;
-  const ficha=await pool.query("SELECT archivado FROM estudiantes WHERE id=$1",[req.params.id]);
-  const reingreso=!!ficha.rows[0]?.archivado;
-  if(reingreso && !(await permisoReingreso(req.params.id,anio,req.session.usuario)).puede)
-    return res.status(409).json({error:"El reingreso requiere aprobación de una auxiliar."});
-  const transicion=await condicionIdiomaTec(req.params.id,anio);
-  if(transicion.voca)return res.status(409).json({error:"Estudiante marcado VOCA para este año."});
-  // Desde los resultados del curso 2027 el expediente de Convocatoria manda
-  // sobre la selección manual: una condición pendiente siempre deja la
-  // matrícula provisional y sin sección. El año 2026 es solo informativo.
-  const controlConv=await pool.query(`SELECT condicion,nivel,modo_informativo,total_aplazadas,limite_institucional
-    FROM convocatoria_expedientes WHERE estudiante_id=$1 AND anio=$2`,[req.params.id,anio-1]);
-  const control=controlConv.rows[0];
-  if((anio-1)>=2027 && control && !control.modo_informativo){
-    if(['con_derecho','sincronizado','pendiente'].includes(control.condicion)) convocatoria=true;
-    if(['bloqueado_limite','bloqueado_ausentismo','repite'].includes(control.condicion)){
-      convocatoria=false;
-      nivelSolicitado=Number(control.nivel);
+  const client=await pool.connect();
+  let confirmada=false;
+  const cerrar=async body=>{
+    const familias_lcf=await habilitarFamiliasMatricula(client,req.params.id,anio,req.session.usuario.id);
+    await client.query("COMMIT");
+    confirmada=true;
+    return res.json({...body,familias_lcf});
+  };
+  let anio;
+  try{
+    await client.query("BEGIN");
+    const anioActivo = await obtenerAnioActivo(client);
+    anio = parseInt(req.body?.anio || req.query.anio) || anioActivo;
+    await client.query("SELECT pg_advisory_xact_lock($1)",[anio]);
+    const convocatoria = req.body?.convocatoria === true;
+    let nivelSolicitado = parseInt(req.body?.nivel_solicitado) || null;
+    const uid = req.session.usuario.id;
+    const ficha=await client.query("SELECT archivado FROM estudiantes WHERE id=$1 FOR UPDATE",[req.params.id]);
+    if(!ficha.rows.length)return res.status(404).json({error:"Estudiante no encontrado."});
+    const reingreso=!!ficha.rows[0]?.archivado;
+    if(reingreso && !(await permisoReingreso(req.params.id,anio,req.session.usuario,client)).puede)
+      return res.status(409).json({error:"El reingreso requiere aprobación de una auxiliar.",reingreso_requerido:true});
+    const transicion=await condicionIdiomaTec(req.params.id,anio,client);
+    if(transicion.voca)return res.status(409).json({error:"Estudiante marcado VOCA para este año."});
+    // La selección de matrícula es manual. El expediente oficial conserva sus reglas por año.
+    const controlConv=await client.query(`SELECT condicion,nivel,modo_informativo,total_aplazadas,limite_institucional
+      FROM convocatoria_expedientes WHERE estudiante_id=$1 AND anio=$2`,[req.params.id,anio-1]);
+    const control=controlConv.rows[0];
+    if((anio-1)>=2027 && control && !control.modo_informativo){
+      if(!convocatoria && ['con_derecho','sincronizado','pendiente'].includes(control.condicion))
+        return res.status(409).json({error:"El expediente oficial tiene convocatoria pendiente. Si corresponde dejar la matrícula en espera, marcá Convocatoria manualmente."});
+      if(['bloqueado_limite','bloqueado_ausentismo','repite'].includes(control.condicion)){
+        if(convocatoria)return res.status(409).json({error:"El expediente oficial indica que debe repetir. Quitá la marca de Convocatoria."});
+        nivelSolicitado=Number(control.nivel);
+      }
     }
-  }
-  if(transicion.enEspera)convocatoria=true;
-  const bloqueo=await bloqueoPendiente(req.params.id,anio);
-  if(bloqueo) return res.status(423).json({error:`MATRÍCULA RESTRINGIDA. Motivo: ${bloqueo.motivo}. Dirección debe autorizarla antes de finalizar.`,matricula_restringida:true,bloqueo});
-  if(convocatoria){
-    const est = await pool.query(`SELECT e.id,e.nivel_matricula,s.nivel AS nivel_actual
-      FROM estudiantes e LEFT JOIN secciones s ON s.id=e.seccion_id WHERE e.id=$1`, [req.params.id]);
-    if(!est.rows.length) return res.status(404).json({ error:"Estudiante no encontrado." });
-    const nivelDestino = nivelSolicitado || parseInt(est.rows[0].nivel_matricula) || null;
-    if(!nivelDestino) return res.status(400).json({ error:"Indique el nivel que cursaría si aprueba la convocatoria." });
-    const nivelOrigen = parseInt(est.rows[0].nivel_actual) || Math.max(7, nivelDestino - 1);
-    await pool.query(`INSERT INTO matricula
-      (estudiante_id,anio,seccion_id,seccion_nombre,completada,estado,confirmado_por,
-       convocatoria,convocatoria_estado,nivel_solicitado,nivel_origen,
-       convocatoria_resuelta_por,convocatoria_resuelta_at,reingreso_archivo)
-      VALUES ($1,$2,NULL,'',true,'convocatoria',$3,true,'pendiente',$4,$5,NULL,NULL,$6)
-      ON CONFLICT (estudiante_id,anio) DO UPDATE SET
-        seccion_id=NULL,seccion_nombre='',completada=true,estado='convocatoria',confirmado_por=$3,
-        convocatoria=true,convocatoria_estado='pendiente',nivel_solicitado=$4,nivel_origen=$5,
-        convocatoria_resuelta_por=NULL,convocatoria_resuelta_at=NULL,destino_borrador=NULL,reingreso_archivo=$6`,
-      [req.params.id,anio,uid,nivelDestino,nivelOrigen,reingreso]);
-    if(anio === anioActivo)
-      await pool.query("UPDATE estudiantes SET seccion_id=NULL,matricula_completada=false WHERE id=$1", [req.params.id]);
-    await pool.query(`UPDATE prematricula p SET estado='matriculado'
-      FROM estudiantes e WHERE e.id=$1 AND p.cedula=e.cedula`,[req.params.id]);
-    return res.json({ ok:true, convocatoria:true, estado:"pendiente", nivel_solicitado:nivelDestino, nivel_origen:nivelOrigen });
-  }
-  if(req.body?.seccion_id){
-    const client=await pool.connect();
-    try{
-      await client.query("BEGIN");
+    const bloqueo=await bloqueoPendiente(req.params.id,anio,client);
+    if(bloqueo) return res.status(423).json({error:`MATRÍCULA RESTRINGIDA. Motivo: ${bloqueo.motivo}. Dirección debe autorizarla antes de finalizar.`,matricula_restringida:true,bloqueo});
+    if(convocatoria){
+      const est = await client.query(`SELECT e.id,e.nivel_matricula,s.nivel AS nivel_actual
+        FROM estudiantes e LEFT JOIN secciones s ON s.id=e.seccion_id WHERE e.id=$1`, [req.params.id]);
+      if(!est.rows.length) return res.status(404).json({ error:"Estudiante no encontrado." });
+      const nivelDestino = nivelSolicitado || parseInt(est.rows[0].nivel_matricula) || null;
+      if(!nivelDestino) return res.status(400).json({ error:"Indique el nivel que cursaría si aprueba la convocatoria." });
+      const nivelOrigen = parseInt(est.rows[0].nivel_actual) || Math.max(7, nivelDestino - 1);
+      await client.query(`INSERT INTO matricula
+        (estudiante_id,anio,seccion_id,seccion_nombre,completada,estado,confirmado_por,
+         convocatoria,convocatoria_estado,nivel_solicitado,nivel_origen,
+         convocatoria_resuelta_por,convocatoria_resuelta_at,reingreso_archivo)
+        VALUES ($1,$2,NULL,'',true,'convocatoria',$3,true,'pendiente',$4,$5,NULL,NULL,$6)
+        ON CONFLICT (estudiante_id,anio) DO UPDATE SET
+          seccion_id=NULL,seccion_nombre='',completada=true,estado='convocatoria',confirmado_por=$3,
+          convocatoria=true,convocatoria_estado='pendiente',nivel_solicitado=$4,nivel_origen=$5,
+          convocatoria_resuelta_por=NULL,convocatoria_resuelta_at=NULL,destino_borrador=NULL,reingreso_archivo=$6`,
+        [req.params.id,anio,uid,nivelDestino,nivelOrigen,reingreso]);
+      if(anio === anioActivo)
+        await client.query("UPDATE estudiantes SET seccion_id=NULL,matricula_completada=false WHERE id=$1", [req.params.id]);
+      await client.query(`UPDATE prematricula p SET estado='matriculado'
+        FROM estudiantes e WHERE e.id=$1 AND p.cedula=e.cedula`,[req.params.id]);
+      return await cerrar({ok:true,convocatoria:true,estado:"pendiente",nivel_solicitado:nivelDestino,nivel_origen:nivelOrigen});
+    }
+    if(req.body?.seccion_id){
       const solicitud={session:req.session,body:{...req.body,anio,estudiante_id:Number(req.params.id),
         nivel_solicitado:nivelSolicitado,forzar:false}};
-      const {status,body}=await asignarMatricula(solicitud,client);
-      if(status!==200){
-        await client.query("ROLLBACK");
-        return res.status(status).json(body);
-      }
+      const {status,body}=await asignarMatricula(solicitud,client,req.body.convocatoria===false);
+      if(status!==200)return res.status(status).json(body);
       await client.query(`UPDATE matricula SET nivel_solicitado=$3 WHERE estudiante_id=$1 AND anio=$2`,
         [req.params.id,anio,nivelSolicitado]);
       await client.query(`UPDATE prematricula p SET estado='matriculado'
         FROM estudiantes e WHERE e.id=$1 AND p.cedula=e.cedula`,[req.params.id]);
-      await client.query("COMMIT");
-      return res.json({...body,convocatoria:false});
-    }catch(e){
-      await client.query("ROLLBACK");
-      return res.status(500).json({error:e.message});
-    }finally{client.release();}
+      return await cerrar({...body,convocatoria:false});
+    }
+    if(req.body?.requiere_seccion===true||reingreso)
+      return res.status(400).json({error:"Elegí una sección para finalizar la matrícula."});
+    await client.query(`INSERT INTO matricula
+      (estudiante_id,anio,completada,estado,confirmado_por,convocatoria,convocatoria_estado,nivel_solicitado,nivel_origen)
+      VALUES ($1,$2,true,'completa',$3,false,NULL,$4,NULL)
+      ON CONFLICT (estudiante_id,anio) DO UPDATE SET
+        completada=true,
+        estado=CASE
+          WHEN matricula.estado='pendiente_matricula' AND matricula.seccion_id IS NULL THEN 'pendiente_matricula'
+          WHEN matricula.convocatoria=true AND matricula.convocatoria_estado IN ('aprobado','reprobado') THEN matricula.estado
+          ELSE 'completa' END,
+        confirmado_por=$3,
+        convocatoria=CASE WHEN matricula.convocatoria_estado IN ('aprobado','reprobado') THEN true ELSE false END,
+        convocatoria_estado=CASE WHEN matricula.convocatoria_estado IN ('aprobado','reprobado')
+          THEN matricula.convocatoria_estado ELSE NULL END,
+        nivel_solicitado=COALESCE($4,matricula.nivel_solicitado),
+        nivel_origen=CASE WHEN matricula.convocatoria_estado IN ('aprobado','reprobado')
+          THEN matricula.nivel_origen ELSE NULL END`,
+      [req.params.id,anio,uid,nivelSolicitado]);
+    if(anio === anioActivo)
+      await client.query("UPDATE estudiantes SET matricula_completada=true WHERE id=$1", [req.params.id]);
+    await client.query(`UPDATE prematricula p SET estado='matriculado'
+      FROM estudiantes e WHERE e.id=$1 AND p.cedula=e.cedula`,[req.params.id]);
+    await cerrar({ok:true,convocatoria:false});
+  }catch(e){
+    return res.status(500).json({error:"No se pudo finalizar la matrícula."});
+  }finally{
+    try{if(!confirmada)await client.query("ROLLBACK");}
+    finally{client.release();}
   }
-  if(req.body?.requiere_seccion===true||reingreso)
-    return res.status(400).json({error:"Elegí una sección para finalizar la matrícula."});
-  await pool.query(`INSERT INTO matricula
-    (estudiante_id,anio,completada,estado,confirmado_por,convocatoria,convocatoria_estado,nivel_solicitado,nivel_origen)
-    VALUES ($1,$2,true,'completa',$3,false,NULL,$4,NULL)
-    ON CONFLICT (estudiante_id,anio) DO UPDATE SET
-      completada=true,
-      estado=CASE
-        WHEN matricula.estado='pendiente_matricula' AND matricula.seccion_id IS NULL THEN 'pendiente_matricula'
-        WHEN matricula.convocatoria=true AND matricula.convocatoria_estado IN ('aprobado','reprobado') THEN matricula.estado
-        ELSE 'completa' END,
-      confirmado_por=$3,
-      convocatoria=CASE WHEN matricula.convocatoria_estado IN ('aprobado','reprobado') THEN true ELSE false END,
-      convocatoria_estado=CASE WHEN matricula.convocatoria_estado IN ('aprobado','reprobado')
-        THEN matricula.convocatoria_estado ELSE NULL END,
-      nivel_solicitado=COALESCE($4,matricula.nivel_solicitado),
-      nivel_origen=CASE WHEN matricula.convocatoria_estado IN ('aprobado','reprobado')
-        THEN matricula.nivel_origen ELSE NULL END`,
-    [req.params.id,anio,uid,nivelSolicitado]);
-  if(anio === anioActivo)
-    await pool.query("UPDATE estudiantes SET matricula_completada=true WHERE id=$1", [req.params.id]);
-  await pool.query(`UPDATE prematricula p SET estado='matriculado'
-    FROM estudiantes e WHERE e.id=$1 AND p.cedula=e.cedula`,[req.params.id]);
-  res.json({ ok:true, convocatoria:false });
 });
 
 // ── ELIMINAR MATRÍCULA (soft delete) ─────────────────────────────────
@@ -869,7 +941,7 @@ async function conflictosEnSeccion(estudianteId, anio, seccionId, esActual, db =
       FROM restricciones_matricula
       WHERE anio=$2 AND activa=true AND (estudiante_a_id=$1 OR estudiante_b_id=$1)
     )
-    SELECT rr.otro_id, rr.motivo, e.nombre, e.primer_apellido, e.segundo_apellido, s.nombre AS seccion_nombre
+    SELECT rr.restriccion_id, rr.otro_id, rr.motivo, e.nombre, e.primer_apellido, e.segundo_apellido, s.nombre AS seccion_nombre
     FROM restringidos rr
     JOIN estudiantes e ON e.id=rr.otro_id
     LEFT JOIN matricula m ON m.estudiante_id=e.id AND m.anio=$2
@@ -893,6 +965,17 @@ async function excepcionAprobada(estudianteId, anio, seccionId, conflictos, db=p
   })||null;
 }
 
+async function validarConvivencia(estudianteId,anio,seccionId,esActual,db){
+  const incompatibles=await conflictosEnSeccion(estudianteId,anio,seccionId,esActual,db);
+  const excepcion=await excepcionAprobada(estudianteId,anio,seccionId,incompatibles,db);
+  if(!incompatibles.length || excepcion)return {excepcion};
+  const nombres=incompatibles.map(e=>[e.nombre,e.primer_apellido,e.segundo_apellido].filter(Boolean).join(" ")).join(", ");
+  return {error:{
+    error:`El estudiante tiene una restricción de convivencia con ${nombres} en la sección ${incompatibles[0].seccion_nombre}. Motivo: ${incompatibles[0].motivo}. Elegí otra sección o solicitá aprobación a Dirección.`,
+    restriccion:true,requiere_excepcion:true,incompatibles,estudiante_id:estudianteId
+  }};
+}
+
 // Solicitar una excepción no levanta el bloqueo individual de matrícula: ese
 // bloqueo es absoluto y se valida antes de crear o utilizar la solicitud.
 router.post('/restricciones-excepciones', canAccess, async (req,res)=>{
@@ -904,7 +987,7 @@ router.post('/restricciones-excepciones', canAccess, async (req,res)=>{
     return res.status(400).json({error:'Indique estudiante, sección y una justificación de al menos 10 caracteres.'});
   const bloqueo=await bloqueoPendiente(estudianteId,anio);
   if(bloqueo) return res.status(423).json({error:`Este estudiante tiene una restricción absoluta de matrícula: ${bloqueo.motivo}`,matricula_restringida:true});
-  const esActual=anio===await anioActualCR();
+  const esActual=anio===await obtenerAnioActivo();
   const conflictos=await conflictosEnSeccion(estudianteId,anio,seccionId,esActual);
   if(!conflictos.length) return res.status(409).json({error:'Ya no existe un conflicto de restricción en esa sección.'});
   await pool.query(`UPDATE excepciones_restriccion_matricula SET estado='cancelada'
@@ -1045,7 +1128,7 @@ router.get("/cupos/:anio", canAccess, async (req, res) => {
 // - Año futuro  → guarda en la tabla matricula; NO toca la sección vigente.
 //   El cambio real ocurre con POST /aplicar/:anio al arrancar el año nuevo.
 // - Cupo máximo 26. Solo admin puede forzar por encima del cupo (forzar=true).
-async function asignarMatricula(req, db){
+async function asignarMatricula(req, db, quitarConvocatoria=false){
   const fallo=(status,body)=>({status,body});
   const { estudiante_id, anio, seccion_id, tecnologia, forzar } = req.body;
   const a = parseInt(anio);
@@ -1057,33 +1140,19 @@ async function asignarMatricula(req, db){
   const esActual = a === await obtenerAnioActivo(db);
   const transicion=await condicionIdiomaTec(estudiante_id,a,db);
   if(transicion.voca)return fallo(409,{error:"Estudiante marcado VOCA para este año."});
-  if(transicion.enEspera)return fallo(409,{error:"Debe resolver la convocatoria antes de asignar sección.",convocatoria_pendiente:true});
   const bloqueo=await bloqueoPendiente(estudiante_id,a,db);
   if(bloqueo) return fallo(423,{error:`MATRÍCULA RESTRINGIDA. ${bloqueo.motivo}`,matricula_restringida:true});
   const estadoConv = await db.query(`SELECT convocatoria,convocatoria_estado,estado FROM matricula
     WHERE estudiante_id=$1 AND anio=$2 AND COALESCE(estado,'') <> 'eliminada'`, [estudiante_id,a]);
-  if(estadoConv.rows[0]?.convocatoria && estadoConv.rows[0]?.convocatoria_estado === 'pendiente'){
+  if(!quitarConvocatoria && estadoConv.rows[0]?.convocatoria && estadoConv.rows[0]?.convocatoria_estado === 'pendiente'){
     return fallo(409,{
       error:"Este estudiante está en espera por convocatoria. Primero registre en febrero si aprobó o reprobó; solamente después se puede asignar su sección.",
       convocatoria_pendiente:true
     });
   }
 
-  // Esta regla no se fuerza con el botón de cupo. Solo una aprobación externa
-  // de Dirección, registrada para esta sección, permite continuar.
-  const incompatibles = await conflictosEnSeccion(estudiante_id,a,seccion_id,esActual,db);
-  const excepcion=incompatibles.length
-    ? await excepcionAprobada(estudiante_id,a,seccion_id,incompatibles,db) : null;
-  if(incompatibles.length && !excepcion){
-    const nombres = incompatibles.map(e=>
-      `${e.nombre||''} ${e.primer_apellido||''} ${e.segundo_apellido||''}`.replace(/\s+/g,' ').trim()
-    ).join(', ');
-    return fallo(409,{
-      error:`No se puede asignar a esta sección. El estudiante tiene una restricción de convivencia con ${nombres}, que ya está en ${incompatibles[0].seccion_nombre}. Motivo: ${incompatibles[0].motivo}. Seleccione otra sección.`,
-      restriccion:true, requiere_excepcion:true,
-      incompatibles
-    });
-  }
+  const {excepcion,error:conflicto}=await validarConvivencia(estudiante_id,a,seccion_id,esActual,db);
+  if(conflicto)return fallo(409,conflicto);
 
   // ── Verificar cupos (excluyendo al propio estudiante) ──────────────────
   // Cupo total 26 + cupo por subgrupo 13 (aplica en 10° y 11° con tecnologías)
@@ -1120,7 +1189,7 @@ async function asignarMatricula(req, db){
   if(!ficha)return fallo(404,{error:'Estudiante no encontrado.'});
   const reingreso=!!ficha.archivado;
   const permiso=reingreso?await permisoReingreso(estudiante_id,a,u,db):null;
-  if(reingreso&&!permiso.puede)return fallo(409,{error:"El reingreso requiere aprobación de una auxiliar."});
+  if(reingreso&&!permiso.puede)return fallo(409,{error:"El reingreso requiere aprobación de una auxiliar.",reingreso_requerido:true});
   const archivo=reingreso?await eleccionArchivada(estudiante_id,a,db):{};
   if(req.body.nivel_solicitado && nivelDestino!==Number(req.body.nivel_solicitado))
     return fallo(409,{error:'La sección no corresponde al nivel seleccionado.'});
@@ -1258,13 +1327,16 @@ async function asignarMatricula(req, db){
       completada=true,repitente=$9,destino_borrador=NULL,reingreso_archivo=$10 OR matricula.reingreso_archivo,
       matricula_tardia_at=CASE WHEN matricula.estado='pendiente_matricula' THEN NOW() ELSE matricula.matricula_tardia_at END,
       matricula_tardia_por=CASE WHEN matricula.estado='pendiente_matricula' THEN $8 ELSE matricula.matricula_tardia_por END,
-      confirmado_por=$8
-  `, [estudiante_id, a, seccion_id, secNombre, idiomaEf, tecnologiaEf, sub, u.id,repitente,reingreso]);
+      confirmado_por=$8,
+      convocatoria=CASE WHEN $11 AND matricula.convocatoria_estado='pendiente' THEN false ELSE matricula.convocatoria END,
+      convocatoria_estado=CASE WHEN $11 AND matricula.convocatoria_estado='pendiente' THEN NULL ELSE matricula.convocatoria_estado END,
+      nivel_origen=CASE WHEN $11 AND matricula.convocatoria_estado='pendiente' THEN NULL ELSE matricula.nivel_origen END
+  `, [estudiante_id, a, seccion_id, secNombre, idiomaEf, tecnologiaEf, sub, u.id,repitente,reingreso,quitarConvocatoria]);
   if(reingreso){
     await db.query(`INSERT INTO historial_estudiante
       (estudiante_id,tipo,valor_anterior,valor_nuevo,justificacion,usuario_id)
       VALUES($1,'reingreso_matricula','Archivo',$2,$3,$4)`,[estudiante_id,`${secNombre} · ${a}`,
-      permiso.solicitud?`Aprobación de reingreso N.º ${permiso.solicitud.id}`:"Reingreso tramitado directamente por auxiliar",u.id]);
+      `Aprobación de reingreso N.º ${permiso.solicitud.id}`,u.id]);
   }
 
   const fueMatriculaTardia=estadoConv.rows[0]?.estado==='pendiente_matricula';
@@ -1864,7 +1936,7 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
     const m = mr.rows[0];
     if(m.archivado && !(await permisoReingreso(estudianteId,anio,req.session.usuario,client)).puede){
       await client.query("ROLLBACK");
-      return res.status(409).json({error:"El reingreso requiere aprobación de una auxiliar."});
+      return res.status(409).json({error:"El reingreso requiere aprobación de una auxiliar.",reingreso_requerido:true});
     }
     if((await condicionIdiomaTec(estudianteId,anio,client)).voca){
       await client.query("ROLLBACK");
@@ -1993,11 +2065,14 @@ router.get("/carta-horario/:id/:anio", canAccess, async (req, res) => {
   if(!estudianteId||!anio) return res.status(400).json({ error:"Datos inválidos." });
   const er=await pool.query(`SELECT e.id,e.cedula,e.nombre,e.primer_apellido,e.segundo_apellido,
       m.seccion_id,m.seccion_nombre,m.subgrupo,m.idioma,m.tecnologia,m.convocatoria,m.convocatoria_estado,s.nivel,
-      m.firmante_autorizado,
+      m.firmante_autorizado,m.confirmado_por,
+      jsonb_build_object('nombre',f.nombre,'primer_apellido',f.primer_apellido,
+        'segundo_apellido',f.segundo_apellido) AS funcionario,
       (SELECT jsonb_build_object('nombre',enc.nombre,'primer_apellido',enc.primer_apellido,
         'segundo_apellido',enc.segundo_apellido,'cedula',enc.cedula)
         FROM encargados enc WHERE enc.estudiante_id=e.id AND enc.es_principal=true LIMIT 1) AS firmante_principal
     FROM estudiantes e JOIN matricula m ON m.estudiante_id=e.id AND m.anio=$2
+    LEFT JOIN usuarios f ON f.id=m.confirmado_por
     JOIN secciones s ON s.id=m.seccion_id WHERE e.id=$1 AND m.seccion_id IS NOT NULL
       AND COALESCE(m.estado,'') <> 'eliminada'
       AND (e.activo=true AND COALESCE(e.archivado,false)=false OR m.reingreso_archivo=true AND m.completada=true)`, [estudianteId,anio]);
@@ -2014,12 +2089,11 @@ router.get("/carta-horario/:id/:anio", canAccess, async (req, res) => {
       FROM seccion_guia_anio sg JOIN usuarios u ON u.id=sg.profesor_id
       WHERE sg.seccion_id=$1 AND sg.anio=$2 LIMIT 1`, [er.rows[0].seccion_id,anio])
   ]);
-  let director="Licda. Laura Cruz Jiménez";
-  try{
-    const cfg=await pool.query("SELECT director_nombre FROM config_centro ORDER BY id LIMIT 1");
-    if(cfg.rows[0]?.director_nombre) director=cfg.rows[0].director_nombre;
-  }catch{}
-  res.json({ estudiante:er.rows[0],anio,guia:gr.rows[0]||null,director,
+  const {funcionario,confirmado_por,...estudiante}=er.rows[0];
+  res.json({estudiante,anio,guia:gr.rows[0]||null,
+    funcionario:confirmado_por&&funcionario.nombre?funcionario:{
+      nombre:req.session.usuario.nombre,primer_apellido:req.session.usuario.primer_apellido,
+      segundo_apellido:req.session.usuario.segundo_apellido},
     lecciones:obtenerLecciones(anio),celdas:cr.rows });
 });
 

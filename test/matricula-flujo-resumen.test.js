@@ -63,8 +63,8 @@ test("el panel cuenta solo asignaciones vigentes de personal activo",()=>{
 });
 
 test("beca acepta montos completos y autorización completa fecha y funcionario",()=>{
-  assert.match(frontend,/id="beca-ingreso" readonly/);
-  assert.match(frontend,/data-beca="ingreso" type="number"/);
+  assert.match(frontend,/type="number" id="beca-ingreso" min="0"/);
+  assert.doesNotMatch(frontend,/id="beca-ingreso" readonly/);
   assert.match(frontend,/id="beca-monto-avancemos" maxlength="12"/);
   assert.match(frontend,/const fechaDocumento=fmtF\(fechaHoyCR\(\)\)/);
   assert.match(frontend,/Tramitado por:<\/strong> \$\{funcionario\}/);
@@ -88,7 +88,8 @@ test("Idioma y Tecnología conserva las elecciones y aplica la condición al añ
     assert.equal(valor.voca,voca);
   }
   assert.match(frontend,/lista\.filter\(e=>\(e\.condicion\|\|"regular"\)==="regular"\)/);
-  assert.match(matricula,/if\(transicion\.enEspera\)convocatoria=true/);
+  assert.doesNotMatch(matricula,/if\(transicion\.enEspera\)convocatoria=true/);
+  assert.match(matricula,/const convocatoria = req\.body\?\.convocatoria === true/);
   assert.match(matricula,/AND it\.condicion IS DISTINCT FROM 'voca'/);
   const guardar=matricula.slice(matricula.indexOf('async function guardarDatoTransicion'),
     matricula.indexOf('// Guardar idioma/tecnología'));
@@ -104,7 +105,8 @@ test("buscar una cédula archivada muestra el retiro y la última elección sin 
   const consultas=[];
   const historica=matricula.match(/async function eleccionArchivada\([\s\S]*?\n\}/)[0];
   const permiso=matricula.match(/async function permisoReingreso\([\s\S]*?\n\}/)[0];
-  const buscar=vm.runInNewContext(`${historica}\n${permiso}\n(${ruta})`,{esAuxiliarReingreso:u=>u.rol==="auxiliar",pool:{query:async(sql,params)=>{
+  const limpiar=matricula.match(/function limpiarCedula\([\s\S]*?\n\}/)[0];
+  const buscar=vm.runInNewContext(`${historica}\n${permiso}\n${limpiar}\n(${ruta})`,{bloqueoPendiente:async()=>null,pool:{query:async(sql,params)=>{
     consultas.push({sql,params});
     return consultas.length===1?{rows:[{id:7,archivado:true,cedula:"001",seccion_archivo:"10-2",idioma:"Francés"}]}
       :consultas.length===2?{rows:[{idioma:"Inglés",tecnologia:"Diseño Publicitario"}]}:{rows:[]};
@@ -121,12 +123,12 @@ test("buscar una cédula archivada muestra el retiro y la última elección sin 
   assert.match(frontend,/if\(data\.fuente==="archivo"\)return/);
 });
 
-test("solo la auxiliar puede matricular desde Archivo sin una aprobación de reingreso",async()=>{
+test("hasta una auxiliar debe obtener aprobación de reingreso para matricular desde Archivo",async()=>{
   const vm=require("node:vm");
   const fuente=matricula.match(/const esAuxiliarReingreso=[^\n]+/)[0];
   const permiso=matricula.match(/async function permisoReingreso\([\s\S]*?\n\}/)[0];
   const consultar=vm.runInNewContext(`${fuente}\n(${permiso})`);
-  assert.equal((await consultar(7,2027,{id:9,rol:"auxiliar"},{})).puede,true);
+  assert.equal((await consultar(7,2027,{id:9,rol:"auxiliar"},{query:async()=>({rows:[]})})).puede,false);
   for(const estado of [null,"pendiente","rechazada","aprobada"]){
     const r=await consultar(7,2027,{id:10,rol:"admin"},{query:async(sql,params)=>{
       assert.match(sql,/sr\.retiro_en IS NOT DISTINCT FROM e\.fecha_retiro/);
@@ -175,6 +177,24 @@ test("la beca calcula los ingresos de cada persona incluso cuando alguno es cero
   assert.equal(resultado.percapita,70000.375);
   assert.equal(JSON.parse(consultas[0].params[15]).length,2);
   assert.match(consultas[1].sql,/INSERT INTO becas_comedor_anio/);
+});
+
+test("la nueva beca calcula el per cápita a partir del total mensual",async()=>{
+  const vm=require("node:vm");
+  const ruta=matricula.match(/router\.post\("\/beca-comedor", canAccess, ([\s\S]*?)\n\}\);/)[1]+"\n}";
+  const consultas=[];
+  const beca=vm.runInNewContext(`(${ruta})`,{
+    obtenerAnioActivo:async()=>2026,
+    pool:{query:async (sql,params)=>{consultas.push({sql,params});return {rows:[{id:7}]};}},
+  });
+  let resultado;
+  await beca({session:{usuario:{id:1}},body:{
+    estudiante_id:2,anio:2027,personas_hogar:4,ingreso_mensual:"300000.80",
+  }},{json:r=>{resultado=r;}});
+  assert.equal(resultado.ingreso_mensual,300000.8);
+  assert.equal(resultado.percapita,75000.2);
+  assert.equal(resultado.resolucion,"aprobado");
+  assert.equal(consultas[0].params[15],"[]");
 });
 
 test("solicitud de matrícula llega pendiente al Comité de Apoyo al aplicar el año",()=>{

@@ -895,6 +895,8 @@ async function initDB() {
     await client.query(`CREATE INDEX IF NOT EXISTS idx_bloqueos_matricula_activos
       ON bloqueos_matricula(anio, estudiante_id) WHERE activo=true`);
 
+    await client.query(`ALTER TABLE bloqueos_matricula ADD COLUMN IF NOT EXISTS solicitud_autorizacion JSONB`);
+
     // ── SIN DERECHO A CONVOCATORIA POR AUSENTISMO ───────────────────────
     // Cada docente registra su decisión por estudiante y asignatura. Se
     // conserva una fotografía del cálculo anual que la justificó, aun si la
@@ -1082,6 +1084,7 @@ async function initDB() {
     await client.query(`ALTER TABLE idioma_tecnologia_transicion ADD COLUMN IF NOT EXISTS numero_boleta VARCHAR(40)`);
     await client.query(`ALTER TABLE matricula ADD COLUMN IF NOT EXISTS destino_borrador JSONB`);
     await client.query(`ALTER TABLE matricula ADD COLUMN IF NOT EXISTS firmante_autorizado JSONB`);
+    await client.query(`ALTER TABLE matricula ADD COLUMN IF NOT EXISTS pago BOOLEAN NOT NULL DEFAULT false`);
     await client.query(`ALTER TABLE matricula ADD COLUMN IF NOT EXISTS reingreso_archivo BOOLEAN NOT NULL DEFAULT false`);
     await client.query(`CREATE TABLE IF NOT EXISTS solicitudes_reingreso_matricula (
       id BIGSERIAL PRIMARY KEY,

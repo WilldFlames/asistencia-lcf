@@ -3650,6 +3650,10 @@ tr:hover td{background:#f8fafc;}
           </div>
           <div id="mat-destino-info" aria-live="polite" style="grid-column:1/-1;font-size:12px;"></div>
           <div class="fg" style="grid-column:1/-1;">
+            <label><input type="checkbox" id="mat-pago"/> Pago</label>
+            <small>Al finalizar, habilita LCF Familias para el encargado principal.</small>
+          </div>
+          <div class="fg" style="grid-column:1/-1;">
             <label style="cursor:pointer;display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border:1px solid #f59e0b;border-radius:8px;background:#fffbeb;color:#78350f;">
               <input type="checkbox" id="mat-convocatoria" onchange="matActualizarDestino()" style="width:18px;height:18px;margin-top:1px;flex:0 0 auto;"/>
               <span><strong>Convocatoria</strong><br/><small style="font-weight:normal;line-height:1.35;">El estudiante queda en espera y sin sección hasta conocer el resultado en febrero.</small></span>
@@ -3766,13 +3770,12 @@ tr:hover td{background:#f8fafc;}
       </div>
       <div id="mat-form-beca" style="display:none;">
         <div class="form-grid">
-          <div class="fg"><label for="beca-personas">Personas en el hogar *</label><input type="number" id="beca-personas" min="1" max="20" oninput="becaActualizarIntegrantes()"/></div>
+          <div class="fg"><label for="beca-personas">Personas en el hogar *</label><input type="number" id="beca-personas" min="1" max="20"/></div>
           <div class="fg"><label>Tipo de vivienda *</label>
             <select id="beca-vivienda"><option value="">—</option><option>Propia</option><option>Alquilada</option><option>Prestada</option></select>
           </div>
           <div class="fg"><label>¿Con quién vive?</label><input type="text" id="beca-vive-con"/></div>
-          <div class="fg"><label for="beca-ingreso">Ingreso mensual total (₡)</label><input type="text" id="beca-ingreso" readonly/></div>
-          <div id="beca-integrantes" style="grid-column:1/-1;" oninput="becaActualizarTotal()"></div>
+          <div class="fg"><label for="beca-ingreso">Ingreso mensual total (₡)</label><input type="number" id="beca-ingreso" min="0" max="9999999999.99" step="0.01" inputmode="decimal"/></div>
           <div class="fg"><label>¿Recibe Avancemos?</label>
             <select id="beca-avancemos" onchange="document.getElementById('beca-monto-av').style.display=this.value==='si'?'':'none'">
               <option value="no">No</option><option value="si">Sí</option>
@@ -6093,10 +6096,10 @@ async function api(url,method="GET",body=null){
   if(!r.ok){const e=new Error(d.error||`Error ${r.status}`);Object.assign(e,d);throw e;}
   return d;
 }
-function sa(id,msg,type="success"){
+function sa(id,msg,type="success",duracion=4500){
   const el=document.getElementById(id);if(!el)return;
   el.className="alert show alert-"+type;el.textContent=msg;
-  setTimeout(()=>{el.className="alert";},4500);
+  if(duracion>0)setTimeout(()=>{if(el.textContent===msg)el.className="alert";},duracion);
 }
 const calcularEdad=fechaNac=>{
   if(!fechaNac) return "";
@@ -11833,7 +11836,7 @@ async function abrirBloqueosOrientacion(){
 }
 async function bmCargar(){
   const rows=await api(`/api/matricula/bloqueos/${matAnio}`)||[],cont=document.getElementById('bm-lista');
-  cont.innerHTML=rows.length?`<table><thead><tr><th>Estudiante</th><th>Motivo</th><th>Registrado por</th><th>Estado</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr><td><strong>${htmlSeguro(nombreEstudianteLista(r))}</strong><br/><small>${htmlSeguro(r.seccion_nombre||'Sin sección')}</small></td><td>${htmlSeguro(r.motivo)}</td><td>${htmlSeguro(r.creado_por_nombre||'—')}</td><td>${r.autorizado_at?`<span class="badge" style="background:#dcfce7;color:#166534">✅ Autorizada por ${htmlSeguro(r.autorizado_por_nombre||'Dirección')}</span>`:'<span class="badge" style="background:#fee2e2;color:#991b1b">🔒 Restringida</span>'}</td><td style="white-space:nowrap">${!r.autorizado_at&&ME.rol==='admin'?`<button class="btn btn-success btn-xs" onclick="bmAutorizar(${r.id})">Autorizar</button>`:''} <button class="btn btn-danger btn-xs" onclick="bmLevantar(${r.id})">Quitar</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">No hay matrículas restringidas para este año.</div>';
+  cont.innerHTML=rows.length?`<table><thead><tr><th>Estudiante</th><th>Motivo</th><th>Registrado por</th><th>Estado</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr><td><strong>${htmlSeguro(nombreEstudianteLista(r))}</strong><br/><small>${htmlSeguro(r.seccion_nombre||'Sin sección')}</small></td><td>${htmlSeguro(r.motivo)}${r.solicitud_autorizacion? `<br/><strong>Solicitud:</strong> ${htmlSeguro(r.solicitud_autorizacion.motivo)}`:""}</td><td>${htmlSeguro(r.creado_por_nombre||'—')}</td><td>${r.autorizado_at?`<span class="badge" style="background:#dcfce7;color:#166534">✅ Autorizada por ${htmlSeguro(r.autorizado_por_nombre||'Dirección')}</span>`:'<span class="badge" style="background:#fee2e2;color:#991b1b">🔒 Restringida</span>'}</td><td style="white-space:nowrap">${!r.autorizado_at&&ME.rol==='admin'?`<button class="btn btn-success btn-xs" onclick="bmAutorizar(${r.id})">Autorizar</button>`:''} <button class="btn btn-danger btn-xs" onclick="bmLevantar(${r.id})">Quitar</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">No hay matrículas restringidas para este año.</div>';
 }
 async function bmGuardar(){
   const estudiante_id=+document.getElementById('bm-estudiante').value,motivo=document.getElementById('bm-motivo').value.trim();
@@ -12208,8 +12211,6 @@ async function matRefrescarEstudiante(estudianteId,{eliminado=false}={}){
 }
 
 function matEstadoHTML(e){
-  if(matEsperaIdiomaTec(e) && e.convocatoria_estado!=='pendiente')
-    return `<span class="badge" style="background:#ffedd5;color:#9a3412;">${IT_CONDICIONES[e.condicion_idioma_tecnologia]} · En espera</span>`;
   if(e.matricula_estado === 'pendiente_matricula'){
     return `<span class="badge" style="background:#fef3c7;color:#92400e;">⏳ Pendiente de matrícula ${matAnio}</span>`+
       (e.seccion_origen_nombre?`<div style="font-size:10.5px;color:var(--muted);margin-top:3px;">Procedía de ${htmlSeguro(e.seccion_origen_nombre)}</div>`:'');
@@ -12408,7 +12409,7 @@ function subgrupoDeTec(tec){
 // Celda de sección en la tabla de matrícula (actual + asignación futura)
 function matSeccionCelda(e){
   const esFuturo = matAnio > matAnioActual();
-  if(matEsperaIdiomaTec(e) || (e.convocatoria && e.convocatoria_estado === 'pendiente')){
+  if(e.convocatoria && e.convocatoria_estado === 'pendiente'){
     return '<span class="badge" style="background:#ffedd5;color:#9a3412;">Sin sección · espera convocatoria</span>';
   }
   const esc = nombrePersona(e).replace(/'/g,"\\'");
@@ -12628,7 +12629,7 @@ function abrirNuevaMatricula(){
     const el=document.getElementById(id); if(el) el.value="";
   });
   const av=document.getElementById("beca-avancemos"); if(av) av.value="no";
-  document.getElementById("beca-integrantes").replaceChildren();
+  document.getElementById("mat-pago").checked=false;
   document.getElementById("beca-monto-av").style.display="none";
   const br=document.getElementById("beca-resultado"); if(br) br.style.display="none";
   [1,2,3,4].forEach(i=>{const x=document.getElementById(`beca-m${i}`);if(x)x.checked=false;});
@@ -21584,7 +21585,7 @@ async function matDecidirReingreso(id,estado,boton){
 
 async function matConsultarDecisionReingreso(ficha,anio){
   const data=await api(`/api/matricula/cedula/${encodeURIComponent(ficha.cedula)}?anio=${anio}`);
-  if(!data||ficha!==matArchivoEnConsulta||anio!==matAnio||document.getElementById("mat-buscar-cedula").value.trim()!==ficha.cedula)return;
+  if(!data||ficha!==matArchivoEnConsulta||anio!==matAnio||document.getElementById("mat-buscar-cedula").value.trim()!==ficha.cedula_consultada)return;
   if(data.permiso_reingreso?.puede||data.fuente!=="archivo")await cargarDatosMatricula();
   else if(data.permiso_reingreso?.solicitud?.estado!=="pendiente")matMostrarAvisoArchivo(data);
 }
@@ -21602,11 +21603,41 @@ async function matSolicitarReingreso(boton){
   finally{boton.disabled=false;}
 }
 
+function matMostrarBloqueo(bloqueo){
+  const aviso=document.getElementById("mat-aviso-archivo");
+  aviso.className="alert show alert-warning";
+  aviso.replaceChildren();
+  const titulo=document.createElement("strong");
+  titulo.textContent="Matrícula restringida";
+  const mensaje=document.createElement("p");
+  mensaje.textContent=bloqueo.solicitud_autorizacion?"Solicitud enviada a Dirección. Volvé a buscar la cédula después de recibir la autorización."
+    :`${bloqueo.motivo} · Dirección debe autorizar el trámite.`;
+  aviso.append(titulo,mensaje);
+  if(bloqueo.solicitud_autorizacion)return;
+  const boton=document.createElement("button");
+  boton.className="btn btn-outline btn-sm";
+  boton.textContent="Solicitar autorización a Dirección";
+  boton.onclick=async()=>{
+    const motivo=prompt("Motivo de la solicitud a Dirección");
+    if(!motivo?.trim())return;
+    const token=matBusquedaToken,anio=matAnio;
+    boton.disabled=true;
+    try{
+      await api(`/api/matricula/bloqueos/${bloqueo.id}/solicitar`,"POST",{anio,motivo});
+      if(token===matBusquedaToken&&anio===matAnio)await cargarDatosMatricula();
+    }catch(e){sa("alert-mat-modal",e.message,"danger");}
+    finally{boton.disabled=false;}
+  };
+  aviso.append(boton);
+}
+
 function matMostrarAvisoArchivo(data){
   const aviso=document.getElementById("mat-aviso-archivo");
   const permiso=data.permiso_reingreso;
   const solicitud=permiso?.solicitud;
-  matArchivoEnConsulta=permiso?.puede?null:data;
+  matArchivoEnConsulta=permiso?.puede?null:{
+    ...data,cedula_consultada:document.getElementById("mat-buscar-cedula").value.trim()
+  };
   aviso.className="alert show alert-warning";
   aviso.innerHTML=`<strong>Estudiante en Archivo</strong>
     <p>${htmlSeguro(nombreEstudianteLista(data))} · ${htmlSeguro(data.cedula)}</p>
@@ -21628,12 +21659,12 @@ function matConfigurarNiveles(ficha){
   matFichaDestino=ficha;
   const borrador=ficha?.destino_borrador;
   if(borrador){
-    document.getElementById('mat-convocatoria').checked=!!borrador.convocatoria;
+    if(borrador.convocatoria_manual===true)
+      document.getElementById('mat-convocatoria').checked=borrador.convocatoria===true;
     document.getElementById('mat-repitente').checked=!!borrador.repitente;
   }
   const check=document.getElementById("mat-convocatoria");
-  check.disabled=matEsperaIdiomaTec(ficha);
-  if(check.disabled)check.checked=true;
+  check.disabled=false;
   const actual=Number(ficha?.nivel_actual)|| (ficha?.archivado?parseInt(ficha.seccion_archivo,10):0);
   const regular=ficha?.fuente==='estudiante' && actual>=7 && actual<=11;
   const niveles=regular
@@ -21860,7 +21891,7 @@ async function imprimirCartaHorarioMatricula(estudianteId, anio=matAnio, automat
       ? {...estudiante.firmante_autorizado,es_autorizado_matricula:true}
       : estudiante.firmante_principal||{};
     const etiquetaFirmante=matEtiquetaFirmante(firmante);
-    const director=pdfTexto(r.director,'Dirección');
+    const funcionario=pdfTexto(nombrePersona(r.funcionario,{vacio:""})," ");
     const contenidoHTML=`
     <div class="reporte-materia pdf-page-block" style="font-size:10.3px;line-height:1.3;color:#1f2937;padding:5px;">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:5px;">
@@ -21898,7 +21929,9 @@ async function imprimirCartaHorarioMatricula(estudianteId, anio=matAnio, automat
           <div style="border-top:1px solid #374151;text-align:center;padding-top:3px;">Fecha</div>
         </div>
       </div>
-      <p style="margin:4px 0 0;text-align:right;"><strong>${director}</strong> · Dirección del Liceo de Calle Fallas</p>
+      <div style="margin:16px 0 0 auto;max-width:240px;border-top:1px solid #374151;text-align:center;">
+        <strong>${funcionario}</strong> · Funcionario autorizado
+      </div>
     </div>`;
     await imprimirPDFMEP(`BIENVENIDA Y HORARIO DE CLASES · CURSO LECTIVO ${anio}`,contenidoHTML,
       `carta_horario_${estudiante.cedula||estudianteId}_${anio}.pdf`,{
@@ -21959,6 +21992,7 @@ async function cargarDatosMatricula(){
   const anio=matAnio;
   const avisoArchivo=document.getElementById("mat-aviso-archivo");
   matArchivoEnConsulta=null;
+  document.getElementById("mat-pago").checked=false;
   avisoArchivo.className="alert";
   avisoArchivo.replaceChildren();
   matEstId=null;
@@ -21970,6 +22004,10 @@ async function cargarDatosMatricula(){
   try{
     const data = await api(`/api/matricula/cedula/${encodeURIComponent(cedula)}?anio=${anio}`);
     if(token!==matBusquedaToken||anio!==matAnio)return;
+    if(data?.fuente==="matricula_restringida"){
+      matMostrarBloqueo(data.bloqueo);
+      return;
+    }
     if(data?.fuente==="archivo"||data?.archivado){
       document.getElementById("alert-mat-modal").className="alert";
       matMostrarAvisoArchivo(data);
@@ -21999,7 +22037,8 @@ async function cargarDatosMatricula(){
       document.getElementById("mat-medicamento").value = data.medicamento||"";
       document.getElementById("mat-tels-emergencia").value = data.telefonos_emergencia||"";
       const conv = document.getElementById("mat-convocatoria");
-      if(conv) conv.checked = !!data.convocatoria && data.convocatoria_estado === 'pendiente';
+      if(conv) conv.checked = data.matricula_completada_anual===true && data.convocatoria===true && data.convocatoria_estado==='pendiente';
+      document.getElementById("mat-pago").checked=data.pago===true;
       const rep=document.getElementById('mat-repitente');if(rep)rep.checked=!!data.repitente;
       if(data.fuente==="prematricula"){
         document.getElementById("mat-nivel").value = 7;
@@ -22196,7 +22235,7 @@ async function guardarMat1(){
   }
   const tipo=document.querySelector('input[name="mat-tipo"]:checked')?.value||"regular";
   const datos = {
-    cedula, nombre, primer_apellido:ap1,
+    cedula, nombre, primer_apellido:ap1, anio:matAnio,
     segundo_apellido:document.getElementById("mat-ap2").value.trim(),
     fecha_nacimiento:document.getElementById("mat-fnac").value||null,
     sexo:document.getElementById("mat-sexo").value||null,
@@ -22211,7 +22250,8 @@ async function guardarMat1(){
     habita_con_otro:document.getElementById("mat-habita-otro")?.value||null,
     adecuacion:document.getElementById("mat-adecuacion").value,
     tipo_ingreso:tipo, nivel_matricula:nivel,
-    convocatoria, seccion_id:convocatoria?null:seccionId, tecnologia,
+    convocatoria, convocatoria_manual:true, seccion_id:convocatoria?null:seccionId, tecnologia,
+    pago:document.getElementById("mat-pago").checked,
     repitente:!!document.getElementById("mat-repitente")?.checked,
     enfermedad:document.getElementById("mat-enfermedad").value,
     medicamento:document.getElementById("mat-medicamento").value,
@@ -22231,6 +22271,8 @@ async function guardarMat1(){
     matPaso(2);
   }catch(e){
     sa("alert-mat-modal","No se pudo guardar el borrador: "+e.message,"danger");
+    if(e.matricula_restringida||e.reingreso_requerido)await cargarDatosMatricula();
+    if(e.requiere_excepcion)await matSolicitarExcepcion(e.estudiante_id,datos.anio,datos.seccion_id);
     return;
   }finally{
     if(btn){btn.disabled=false;btn.textContent=textoBtn;}
@@ -22346,6 +22388,8 @@ async function imprimirCompromiso(){
   const nombre=pdfTexto(nombrePersona(d));
   const cedEst=pdfTexto(d.cedula);
   const nivelNom=NIVELES_MAT[d.nivel_matricula]||"";
+  const fechaFirma=fmtF(fechaHoyCR());
+  const curso=Number(d.anio)||matAnio;
   const encNom=pdfTexto(nombrePersona(enc1));
   const encCed=pdfTexto(enc1.cedula);
   const encTel=pdfTexto(enc1.telefono||enc1.celular);
@@ -22382,10 +22426,10 @@ async function imprimirCompromiso(){
     <p>Declaro que he leído tanto el REAC como Normativa y asumo las responsabilidades que indica tanto compromiso de matrícula como las leyes que se citan en este documento, por lo tanto, no puedo alegar desconocimiento de esta ley.</p>
 
     <div data-mat-firmas>
-    <p style="text-align:center;margin:8px 0;"><strong><u>NO SE ADMITEN CAMBIOS DE SECCIÓN PARA EL PERÍODO LECTIVO 2027.</u></strong></p>
+    ${curso===2027?'<p style="text-align:center;margin:8px 0;"><strong><u>NO SE ADMITEN CAMBIOS DE SECCIÓN PARA EL PERÍODO LECTIVO 2027.</u></strong></p>':""}
     ${matNotaAsistenciaPDF()}
 
-    <p>Firmo conforme en el Liceo de Calle Fallas &nbsp;&nbsp;&nbsp; día _______ mes _________________ 2027</p>
+    <p>Firmo conforme en el Liceo de Calle Fallas el <strong>${fechaFirma}</strong>.</p>
 
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:40px 0 0;">
       <div style="text-align:center;">
@@ -22405,7 +22449,7 @@ async function imprimirCompromiso(){
     </div>
     </div>
   </div>`;
-  await imprimirPDFMEP("DECLARACIÓN DE COMPROMISO DE MATRÍCULA · PERIODO LECTIVO 2027", contenidoHTML, `compromiso_matricula_${d.cedula||"estudiante"}.pdf`,matOpcionesPDF(nombre,cedEst));
+  await imprimirPDFMEP(`DECLARACIÓN DE COMPROMISO DE MATRÍCULA · CURSO LECTIVO ${curso}`, contenidoHTML, `compromiso_matricula_${d.cedula||"estudiante"}.pdf`,matOpcionesPDF(nombre,cedEst));
 }
 
 async function imprimirAutorizacionImagen(){
@@ -22463,49 +22507,18 @@ function mostrarFormBeca(){
 function saltarBeca(){ matPaso(4); }
 function mostrarFormAdecuacion(){ const fa=document.getElementById("mat-form-adecuacion"); if(fa) fa.style.display=""; }
 
-function becaActualizarIntegrantes(){
-  const cantidad=Number(document.getElementById("beca-personas").value);
-  const cont=document.getElementById("beca-integrantes");
-  const filas=Number.isInteger(cantidad)&&cantidad>=1&&cantidad<=20?cantidad:0;
-  for(let i=cont.children.length;i<filas;i++){
-    const ficha=document.createElement("fieldset");
-    ficha.style.cssText="padding:10px;border:1px solid var(--border);border-radius:8px;margin:0 0 8px;";
-    ficha.innerHTML=`<legend>Persona ${i+1}</legend><div class="form-grid">
-      <label class="fg">Nombre completo *<input data-beca="nombre" maxlength="180"></label>
-      <label class="fg">Identificación<input data-beca="identificacion" maxlength="35"></label>
-      <label class="fg">Parentesco con el estudiante *<input data-beca="parentesco" maxlength="80"></label>
-      <label class="fg">Edad<input data-beca="edad" type="number" min="0" max="130"></label>
-      <label class="fg">Ocupación<input data-beca="ocupacion" maxlength="120"></label>
-      <label class="fg">Ingreso mensual (₡) *<input data-beca="ingreso" type="number" min="0" max="9999999999" step="0.01" placeholder="0 si no recibe ingresos"></label>
-    </div>`;
-    cont.appendChild(ficha);
-  }
-  [...cont.children].forEach((f,i)=>{f.hidden=i>=filas;});
-  becaActualizarTotal();
-}
-
-function becaLeerIntegrantes(){
-  return [...document.querySelectorAll('#beca-integrantes > fieldset:not([hidden])')].map(f=>
-    Object.fromEntries([...f.querySelectorAll('[data-beca]')].map(c=>[c.dataset.beca,c.value.trim()])));
-}
-
-function becaActualizarTotal(){
-  const centimos=becaLeerIntegrantes().reduce((total,p)=>total+Math.round((Number(p.ingreso)||0)*100),0);
-  document.getElementById("beca-ingreso").value=(centimos/100).toLocaleString('es-CR',{maximumFractionDigits:2});
-}
-
 async function guardarBecaMatricula(){
   const btn=document.querySelector('#mat-form-beca .btn-success');
   if(btn?.disabled) return;
-  const personas=parseInt(document.getElementById("beca-personas").value)||0;
-  const integrantes=becaLeerIntegrantes();
-  if(!personas||integrantes.length!==personas||integrantes.some(p=>!p.nombre||!p.parentesco||p.ingreso===''||!Number.isFinite(Number(p.ingreso))||Number(p.ingreso)<0)){
-    sa("alert-mat-modal","Completá el nombre, parentesco e ingreso de cada persona. Usá 0 cuando no tenga ingresos.","danger"); matPaso(3); return;
+  const personas=Number(document.getElementById("beca-personas").value);
+  const ingreso=document.getElementById("beca-ingreso");
+  if(!Number.isInteger(personas)||personas<1||personas>20||ingreso.value===""||!ingreso.checkValidity()){
+    sa("alert-mat-modal","Ingresá la cantidad de personas y el ingreso mensual total del hogar. Usá 0 si no hay ingresos.","danger"); matPaso(3); return;
   }
   const motivos=["Situación económica","Desempleo","Enfermedad","Distancia"].filter((_,i)=>document.getElementById(`beca-m${i+1}`)?.checked).join(", ");
   const body={estudiante_id:matEstId,cedula_estudiante:document.getElementById("mat-cedula").value,
     personas_hogar:personas,tipo_vivienda:document.getElementById("beca-vivienda").value,
-    vive_con:document.getElementById("beca-vive-con").value,integrantes,
+    vive_con:document.getElementById("beca-vive-con").value,ingreso_mensual:ingreso.value,
     recibe_avancemos:document.getElementById("beca-avancemos").value==="si",
     monto_avancemos:parseFloat(document.getElementById("beca-monto-avancemos")?.value)||0,
     otros_ingresos:document.getElementById("beca-otros").value,motivos,anio:matAnio};
@@ -22619,6 +22632,15 @@ async function imprimirAdecuacion(motivo){
   await imprimirPDFMEP("SOLICITUD DE VALORACIÓN DE ADECUACIÓN CURRICULAR", contenidoHTML, `solicitud_valoracion_${document.getElementById("mat-cedula").value||"estudiante"}.pdf`,matOpcionesPDF(nombre,cedEst));
 }
 
+async function matSolicitarExcepcion(estudiante_id,anio,seccion_id){
+  const motivo=prompt("Indique el motivo para solicitar a Dirección una excepción para esta sección.");
+  if(!motivo?.trim())return;
+  try{
+    await api('/api/matricula/restricciones-excepciones','POST',{estudiante_id,anio,seccion_id,motivo});
+    sa("alert-mat-modal","Solicitud enviada a Dirección.","warning",0);
+  }catch(e){sa("alert-mat-modal",e.message,"danger");}
+}
+
 let matFinalizando=false;
 async function finalizarMatricula(){
   if(matFinalizando)return;
@@ -22636,22 +22658,27 @@ async function finalizarMatricula(){
       repitente:matDatosGuardados.repitente,requiere_seccion:true
     });
     cerrarModal("modal-matricula");
-    sa("alert-mat",cierre.convocatoria
+    const familias={
+      activado:"LCF Familias se activó con éxito.",
+      ya_activado:"LCF Familias ya está activado.",
+      bloqueado:"LCF Familias tiene un bloqueo de seguridad. Solicitá revisión a Administración.",
+      sin_principal:"No se encontró una cédula válida para habilitar LCF Familias."
+    }[cierre.familias_lcf];
+    const mensaje=cierre.convocatoria
       ? "📝 Matrícula guardada en espera por convocatoria. El estudiante queda sin sección hasta resolverla en febrero."
-      : "✅ Matrícula finalizada y guardada exitosamente.","success");
+      : "✅ Matrícula finalizada y guardada exitosamente.";
+    const avisoFamilias=["bloqueado","sin_principal"].includes(cierre.familias_lcf);
+    sa("alert-mat",[mensaje,familias].filter(Boolean).join(" "),avisoFamilias?"warning":"success",0);
     if(!cierre.convocatoria)await imprimirCartaHorarioMatricula(matEstId,matAnio,true);
     await matRefrescarEstudiante(matEstId).catch(()=>sa("alert-mat","La matrícula quedó guardada. No se pudo refrescar el listado.","warning"));
   }catch(e){
     sa("alert-mat-modal","Error al guardar: "+e.message,"danger");
-    if(e.requiere_excepcion){
-      const motivo=prompt("Indique el motivo para solicitar a Dirección una excepción para esta sección.");
-      if(motivo?.trim()){
-        try{
-          await api('/api/matricula/restricciones-excepciones','POST',{estudiante_id:matEstId,anio:matAnio,seccion_id:matDatosGuardados.seccion_id,motivo});
-          sa("alert-mat-modal","Solicitud enviada a Dirección.","warning");
-        }catch(ex){sa("alert-mat-modal",ex.message,"danger");}
-      }
+    if(e.matricula_restringida||e.reingreso_requerido){
+      matPaso(1);
+      await cargarDatosMatricula();
+      return;
     }
+    if(e.requiere_excepcion)await matSolicitarExcepcion(matEstId,matAnio,matDatosGuardados.seccion_id);
     matPaso(1);
   }finally{matFinalizando=false;}
 }
@@ -24233,12 +24260,8 @@ async function imprimirConEncabezado(area, styleEl, nombreArchivo){
 // ════════════════════════════════════
 // Fecha local Costa Rica (UTC-6) — evita que .toISOString() adelante al día siguiente
 function fechaHoyCR(){
-  const ahora = new Date();
-  // CR = UTC-6 (sin cambio de horario)
-  const offsetCR = -6 * 60; // minutos
-  const localMs = ahora.getTime() + (ahora.getTimezoneOffset() + offsetCR) * 60000;
-  const local = new Date(localMs);
-  return local.toISOString().slice(0,10);
+  // Costa Rica mantiene UTC-6 durante todo el año.
+  return new Date(Date.now()-6*60*60*1000).toISOString().slice(0,10);
 }
 
 function cerrarModal(id){const modal=document.getElementById(id);modal.classList.remove("show");if(modal.hasAttribute("aria-hidden"))modal.setAttribute("aria-hidden","true");}

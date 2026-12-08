@@ -38,11 +38,12 @@ test("la interfaz mantiene al pendiente sin sección y ofrece resolución exclus
   assert.match(matricula,/Primero registre en febrero si aprobó o reprobó/);
 });
 
-test("la carta toma estudiante, sección, guía, directora y horario anual reales", () => {
+test("la carta toma estudiante, sección, guía, funcionario que tramitó y horario anual reales", () => {
   assert.match(matricula,/router\.get\("\/carta-horario\/:id\/:anio"/);
   assert.match(matricula,/m\.anio=\$2/);
   assert.match(matricula,/seccion_guia_anio/);
-  assert.match(matricula,/director_nombre/);
+  assert.match(matricula,/LEFT JOIN usuarios f ON f.id=m.confirmado_por/);
+  assert.match(frontend,/Funcionario autorizado/);
   assert.match(matricula,/lecciones:obtenerLecciones\(anio\),celdas:cr\.rows/);
   assert.match(frontend,/function imprimirCartaHorarioMatricula/);
   assert.match(frontend,/Carta de bienvenida y horario de clases/);
@@ -60,5 +61,5 @@ test("2027 usa las nuevas horas sin alterar el horario 2026", () => {
   assert.match(horarios,/Number\(anio\) >= 2027 \? LECCIONES_2027 : LECCIONES_2026/);
   assert.match(frontend,/horarios\/lecciones\?anio=\$\{a\}/);
   assert.match(frontend,/inicio:leccion\.fin,fin:siguiente\?\.ini/);
-  assert.match(frontend,/hora:`\$\{lec\.fin\} - \$\{siguiente\?\.ini\|\|lec\.fin\}`/);
+  assert.match(frontend,/\$\{separador\}  ·  \$\{lec\.fin\} - \$\{siguiente\.ini\}/);
 });

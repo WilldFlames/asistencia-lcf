@@ -24,9 +24,11 @@ test("matrícula bloquea ambos sentidos sin permitir forzado", () => {
   assert.match(matricula,/async function conflictosEnSeccion/);
   assert.match(matricula,/estudiante_a_id=\$1 OR estudiante_b_id=\$1/);
   assert.match(matricula,/El estudiante tiene una restricción de convivencia/);
-  const validacion = matricula.indexOf("const incompatibles = await conflictosEnSeccion");
+  const validacion = matricula.indexOf("await validarConvivencia(estudiante_id,a,seccion_id,esActual,db)");
   const cupos = matricula.indexOf("Verificar cupos", validacion);
   assert.ok(validacion > 0 && cupos > validacion, "la restricción debe comprobarse antes de los cupos y del guardado");
+  assert.match(matricula,/await validarConvivencia\(existe\.rows\[0\]\.id,anioDestino/);
+  assert.match(matricula,/SELECT rr\.restriccion_id, rr\.otro_id/);
 });
 
 test("el cierre anual se detiene si quedó una pareja en la misma sección", () => {
