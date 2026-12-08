@@ -290,24 +290,29 @@ test("Décimo 2026 aporta el subgrupo y la sección de origen para Undécimo 202
   assert.equal(tecnologiaBSeccionMatricula({nivel:11,nombre:"11-2",tec_b:null},2026),null);
 });
 
-test("las tarjetas cuentan matrículas completadas en el nivel de la sección asignada",()=>{
+test("el resumen cuenta matrículas registradas con sección o convocatoria confirmada",()=>{
   const vm=require("node:vm");
-  const funciones=frontend.slice(frontend.indexOf("function nivelMatriculaCompletada"),frontend.indexOf("function filtrarNivel"));
+  const funciones=frontend.slice(frontend.indexOf("function matriculaParaResumen"),frontend.indexOf("function filtrarNivel"));
   const resumen={innerHTML:""};
   const completa={matricula_completada:true,matricula_estado:"completa"};
   const matData=[
     {...completa,nivel_matricula:9,nivel_seccion_matricula:10},
     {...completa,nivel_seccion_matricula:11},
+    {matricula_completada:false,matricula_estado:"pendiente",matricula_seccion_id:5,nivel_seccion_matricula:11},
     {matricula_completada:false,nivel_seccion_matricula:10},
     {...completa,matricula_estado:"pendiente_matricula",nivel_seccion_matricula:10},
-    {...completa,matricula_estado:"eliminada",nivel_seccion_matricula:10},
-    {...completa,convocatoria_estado:"pendiente",nivel_seccion_matricula:10},
+    {...completa,matricula_estado:"eliminada",matricula_seccion_id:5,nivel_seccion_matricula:10},
+    {...completa,convocatoria:true,convocatoria_estado:"pendiente",nivel_solicitado:10,nivel_matricula:9},
+    {matricula_completada:false,matricula_estado:"convocatoria",convocatoria:true,convocatoria_estado:"pendiente",nivel_solicitado:10},
+    {matricula_completada:false,matricula_estado:"pendiente",destino_borrador:{convocatoria:true},nivel_matricula:10},
     {...completa,nivel_seccion_matricula:null}
   ];
   vm.runInNewContext(funciones+"\nrenderResumenNiveles()",{
     matData,document:{getElementById:()=>resumen}
   });
-  assert.match(resumen.innerHTML,/filtrarNivel\(10,true\)"[\s\S]*?>1<\/div>\s*<div[^>]*>Décimo/);
-  assert.match(resumen.innerHTML,/filtrarNivel\(11,true\)"[\s\S]*?>1<\/div>\s*<div[^>]*>Undécimo/);
-  assert.match(resumen.innerHTML,/>2<\/div>\s*<div[^>]*>Total/);
+  assert.match(resumen.innerHTML,/filtrarNivel\(10,true\)"[\s\S]*?>3<\/div>\s*<div[^>]*>Décimo<\/div>\s*<div[^>]*>2 en convocatoria/);
+  assert.match(resumen.innerHTML,/filtrarNivel\(11,true\)"[\s\S]*?>2<\/div>\s*<div[^>]*>Undécimo/);
+  assert.match(resumen.innerHTML,/>6<\/div>\s*<div[^>]*>Total/);
+  assert.match(resumen.innerHTML,/1 sin nivel registrado/);
+  assert.match(matricula,/WHERE NOT \(matricula\.completada IS TRUE AND matricula\.estado IS NOT DISTINCT FROM 'convocatoria'/);
 });

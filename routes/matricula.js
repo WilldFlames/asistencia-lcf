@@ -1922,6 +1922,8 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
         convocatoria_estado=CASE WHEN $2::boolean AND NOT EXISTS(SELECT 1 FROM idioma_tecnologia_transicion it
           WHERE it.estudiante_id=matricula.estudiante_id AND it.anio=$1 AND it.condicion IN ('convo','aplazado'))
           THEN NULL ELSE matricula.convocatoria_estado END
+      WHERE NOT (matricula.completada IS TRUE AND matricula.estado IS NOT DISTINCT FROM 'convocatoria'
+        AND matricula.convocatoria IS TRUE AND matricula.convocatoria_estado IS NOT DISTINCT FROM 'pendiente')
     `,[anio,anioAnt<=2026,u.id]);
 
     const sinMat = await client.query(`

@@ -3194,7 +3194,7 @@ tr:hover td{background:#f8fafc;}
       <div id="mat-reingresos-lista"></div>
     </details>
 
-    <div id="mat-resumen-titulo" style="font-size:12px;font-weight:bold;margin-top:14px;">Matrículas completadas con sección</div>
+    <div id="mat-resumen-titulo" style="font-size:12px;font-weight:bold;margin-top:14px;">Matrículas registradas</div>
     <div id="mat-resumen-niveles" aria-labelledby="mat-resumen-titulo" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;"></div>
   </div>
 
@@ -11639,7 +11639,7 @@ let matEncsPage = []; // encargados en memoria antes de guardar
 // ════════════════════════════════════
 //  MATRÍCULA — VISTA Y SECCIÓN
 // ════════════════════════════════════
-let matData = [], matNivelFiltro = 0, matSoloPendientes = false, matSoloCompletadas = false;
+let matData = [], matNivelFiltro = 0, matSoloPendientes = false, matSoloRegistradas = false;
 let matPagina = 1;
 const MAT_POR_PAGINA = 60;
 let matCargaPromesa = null;
@@ -12071,39 +12071,52 @@ async function matAplicarAnio(){
   }catch(e){ sa("alert-mat", e.message, "danger"); }
 }
 
-function nivelMatriculaCompletada(estudiante){
-  if(estudiante.matricula_completada!==true || estudiante.matricula_estado==="eliminada" ||
-    estudiante.matricula_estado==="pendiente_matricula" || estudiante.convocatoria_estado==="pendiente")return null;
-  const nivel=Number(estudiante.nivel_seccion_matricula);
-  return Number.isInteger(nivel)&&nivel>=7&&nivel<=11?nivel:null;
+function matriculaParaResumen(estudiante){
+  if(estudiante.matricula_estado==="eliminada" ||
+    (estudiante.matricula_estado==="pendiente_matricula" && !estudiante.matricula_seccion_id))return null;
+  const convocatoria=estudiante.convocatoria===true && estudiante.convocatoria_estado==="pendiente" &&
+    (estudiante.matricula_completada===true || estudiante.matricula_estado==="convocatoria");
+  const tieneSeccion=!!estudiante.matricula_seccion_id ||
+    (estudiante.matricula_completada===true && !!estudiante.nivel_seccion_matricula);
+  if(!convocatoria && !tieneSeccion && estudiante.matricula_completada!==true)return null;
+
+  const nivel=Number((convocatoria?null:estudiante.nivel_seccion_matricula)
+    || estudiante.nivel_solicitado || estudiante.nivel_matricula);
+  return {nivel:nivel>=7&&nivel<=11&&Number.isInteger(nivel)?nivel:null,convocatoria};
 }
 
 function renderResumenNiveles(){
-  const NOM = {7:"Sétimo",8:"Octavo",9:"Noveno",10:"Décimo",11:"Undécimo"};
-  const conteos = {7:0,8:0,9:0,10:0,11:0};
-  let total=0;
+  const nombres={7:"Sétimo",8:"Octavo",9:"Noveno",10:"Décimo",11:"Undécimo"};
+  const conteos={7:0,8:0,9:0,10:0,11:0};
+  const enConvocatoria={7:0,8:0,9:0,10:0,11:0};
+  let total=0, totalConvocatoria=0, sinNivel=0;
   for(const estudiante of matData){
-    const nivel=nivelMatriculaCompletada(estudiante);
-    if(nivel===null)continue;
-    conteos[nivel]++;
+    const matricula=matriculaParaResumen(estudiante);
+    if(!matricula)continue;
+    const {nivel,convocatoria}=matricula;
     total++;
+    if(nivel===null)sinNivel++;
+    else conteos[nivel]++;
+    if(convocatoria){
+      totalConvocatoria++;
+      if(nivel!==null)enConvocatoria[nivel]++;
+    }
   }
-  const colores = {7:"var(--azul)",8:"#7c3aed",9:"var(--verde)",10:"var(--naranja)",11:"var(--rojo)"};
-  const el = document.getElementById("mat-resumen-niveles");
-  if(!el) return;
-  el.innerHTML = Object.entries(NOM).map(([n,nom])=>`
-    <div style="text-align:center;padding:10px 16px;background:#f8fafc;border:2px solid ${colores[n]}33;border-radius:10px;cursor:pointer;" onclick="filtrarNivel(${n},true)">
-      <div style="font-size:26px;font-weight:bold;color:${colores[n]};">${conteos[n]}</div>
-      <div style="font-size:12px;font-weight:bold;color:#374151;">${nom}</div>
-    </div>`).join("") +
-    `<div style="text-align:center;padding:10px 16px;background:#f8fafc;border:2px solid #37415133;border-radius:10px;cursor:pointer;" onclick="filtrarNivel(0,true)">
-      <div style="font-size:26px;font-weight:bold;color:#374151;">${total}</div>
-      <div style="font-size:12px;font-weight:bold;color:#374151;">Total</div>
-    </div>`;
+  const colores={7:"var(--azul)",8:"#7c3aed",9:"var(--verde)",10:"var(--naranja)",11:"var(--rojo)",0:"#374151"};
+  const el=document.getElementById("mat-resumen-niveles");
+  if(!el)return;
+  const tarjeta=(nivel,nombre,cantidad,espera,nota="")=>`
+    <button type="button" style="text-align:center;padding:10px 16px;background:#f8fafc;border:2px solid ${colores[nivel]}33;border-radius:10px;cursor:pointer;" onclick="filtrarNivel(${nivel},true)">
+      <div style="font-size:26px;font-weight:bold;color:${colores[nivel]};">${cantidad}</div>
+      <div style="font-size:12px;font-weight:bold;color:#374151;">${nombre}</div>
+      ${espera?`<div style="font-size:11px;color:#92400e;">${espera} en convocatoria</div>`:""}${nota}
+    </button>`;
+  el.innerHTML=Object.entries(nombres).map(([n,nombre])=>tarjeta(n,nombre,conteos[n],enConvocatoria[n])).join("")
+    +tarjeta(0,"Total",total,totalConvocatoria,sinNivel?`<div style="font-size:11px;color:var(--muted);">${sinNivel} sin nivel registrado</div>`:"");
 }
 
-function filtrarNivel(nivel,soloCompletadas=false){
-  matSoloCompletadas=soloCompletadas;
+function filtrarNivel(nivel,soloRegistradas=false){
+  matSoloRegistradas=soloRegistradas;
   matNivelFiltro = nivel;
   matSoloPendientes = false;
   matPagina = 1;
@@ -12114,7 +12127,7 @@ function filtrarNivel(nivel,soloCompletadas=false){
 }
 
 function filtrarPendientesMatricula(){
-  matSoloCompletadas=false;
+  matSoloRegistradas=false;
   matNivelFiltro=0; matSoloPendientes=true; matPagina=1;
   document.querySelectorAll('.mat-nivel-tab').forEach(btn=>btn.classList.remove('active'));
   document.getElementById('mat-tab-pendientes')?.classList.add('active');
@@ -12144,10 +12157,10 @@ function renderMatricula(){
   const tipos = {regular:"Regular",prematricula:"Prematrícula",nuevo:"Nuevo ingreso"};
   const COLORES_TIPO = {regular:"#e0f2fe",prematricula:"#fef9c3",nuevo:"#dcfce7"};
   let listaCompleta=matData;
-  if(matSoloCompletadas){
+  if(matSoloRegistradas){
     listaCompleta=matData.filter(e=>{
-      const nivel=nivelMatriculaCompletada(e);
-      return nivel!==null && (!matNivelFiltro||nivel===matNivelFiltro);
+      const matricula=matriculaParaResumen(e);
+      return matricula && (!matNivelFiltro||matricula.nivel===matNivelFiltro);
     });
   }else if(matNivelFiltro){
     listaCompleta=matData.filter(e=>Number(e.nivel_matricula)===matNivelFiltro);
@@ -12176,7 +12189,7 @@ function renderMatricula(){
     <td><code>${e.cedula}</code></td>
       <td><strong>${nombreEstudianteLista(e)}</strong>${badgeBoleta}</td>
     <td><span class="badge" style="background:${COLORES_TIPO[e.tipo_ingreso]||'#e0f2fe'};color:#374151;">${tipos[e.tipo_ingreso]||e.tipo_ingreso}</span></td>
-    <td style="font-weight:bold;">${NIVELES_MAT[matSoloCompletadas?nivelMatriculaCompletada(e):e.nivel_matricula]||'—'}</td>
+    <td style="font-weight:bold;">${NIVELES_MAT[matSoloRegistradas?matriculaParaResumen(e)?.nivel:e.nivel_matricula]||'—'}</td>
     <td>${matSeccionCelda(e)}
     </td>
     <td>${matEstadoHTML(e)}</td>
@@ -12256,6 +12269,8 @@ function matEstadoHTML(e){
   if(e.convocatoria && e.convocatoria_estado === 'reprobado'){
     return '<span class="badge" style="background:#f3e8ff;color:#6b21a8;">↩️ Convocatoria reprobada</span>';
   }
+  if(e.matricula_seccion_id && !e.matricula_completada)
+    return '<span class="badge b-guia">✅ Sección asignada</span>';
   return e.matricula_completada
     ? '<span class="badge b-guia">✅ Completa</span>'
     : '<span class="badge" style="background:#fef9c3;color:#713f12;">⏳ En proceso</span>';
