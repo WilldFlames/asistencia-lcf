@@ -3594,9 +3594,9 @@ tr:hover td{background:#f8fafc;}
       <div style="margin-bottom:12px;padding:12px;background:#f8fafc;border-radius:8px;">
         <label style="font-size:13px;font-weight:bold;display:block;margin-bottom:8px;">Tipo de estudiante:</label>
         <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:13px;">
-          <label style="cursor:pointer;"><input type="radio" name="mat-tipo" value="regular" checked onchange="matTipoChange()"> Regular</label>
-          <label style="cursor:pointer;"><input type="radio" name="mat-tipo" value="prematricula" onchange="matTipoChange()"> Prematrícula</label>
-          <label style="cursor:pointer;"><input type="radio" name="mat-tipo" value="nuevo" onchange="matTipoChange()"> Nuevo ingreso</label>
+          <label style="cursor:pointer;"><input type="radio" name="mat-tipo" value="regular" checked onchange="matTipoChange();matActualizarDestino()"> Regular</label>
+          <label style="cursor:pointer;"><input type="radio" name="mat-tipo" value="prematricula" onchange="matTipoChange();matActualizarDestino()"> Prematrícula</label>
+          <label style="cursor:pointer;"><input type="radio" name="mat-tipo" value="nuevo" onchange="matTipoChange();matActualizarDestino()"> Nuevo ingreso</label>
         </div>
       </div>
 
@@ -12293,6 +12293,10 @@ function matEleccionRegistrada(ficha,nivel){
   };
 }
 
+function matNuevoIngresoSinEleccion(ficha,registrada){
+  return ficha?.nuevo_sin_seccion===true && !registrada.idioma && !registrada.tecnologia;
+}
+
 function matSeccionCompatible(cupo,nivel,idioma,tecnologia){
   if(nivel<10)return true;
   if(!cupo || !idioma || !tecnologia || cupo.idioma_matricula!==idioma)return false;
@@ -12367,7 +12371,7 @@ async function abrirAsignarSeccion(id, nombre, nivel){
     }).join("");
   opcionesAsignarSeccion=[...sel.options].filter(o=>o.value);
 
-  // Idioma y tecnología solo se eligen en 10° y se conservan en 11°.
+  // En 11° se conserva la elección, con selección manual para nuevos ingresos sin registro.
   // De 7° a 9° el plan incluye Inglés y Francés, por lo que no hay elección.
   const fgIdi = document.getElementById("asignar-fg-idioma");
   const fgTec = document.getElementById("asignar-fg-tec");
@@ -12383,14 +12387,20 @@ async function abrirAsignarSeccion(id, nombre, nivel){
   const idiomaSel=document.getElementById("asignar-sec-idioma");
   const tecnologiaSel=document.getElementById("asignar-sec-tec");
   const registrada=matEleccionRegistrada(est,Number(nivel));
-  idiomaSel.value=registrada.idioma;
-  tecnologiaSel.value=registrada.tecnologia;
-  idiomaSel.disabled=Number(nivel)===11||!!registrada.idioma;
-  tecnologiaSel.disabled=Number(nivel)===11||!!registrada.tecnologia;
+  const ingresoManual=matNuevoIngresoSinEleccion(est,registrada);
+  const bloquear=Number(nivel)===11&&!ingresoManual;
+  idiomaSel.value=registrada.idioma||est.destino_borrador?.idioma||"";
+  tecnologiaSel.value=registrada.tecnologia||est.destino_borrador?.tecnologia||"";
+  idiomaSel.disabled=bloquear||!!registrada.idioma;
+  tecnologiaSel.disabled=bloquear||!!registrada.tecnologia;
+  if(bloquear){
+    idiomaSel.value=registrada.idioma;
+    tecnologiaSel.value=registrada.tecnologia;
+  }
   fgTec.style.display=Number(nivel)>=10?"":"none";
   const eleccionCompleta=!!(idiomaSel.value&&tecnologiaSel.value);
   her.style.display=Number(nivel)===11 || (Number(nivel)===10&&eleccionCompleta)?"":"none";
-  her.textContent=Number(nivel)===11
+  her.textContent=ingresoManual?"Nuevo ingreso. Elegí el idioma y la tecnología para ver las secciones compatibles.":Number(nivel)===11
     ? (eleccionCompleta?`Undécimo conserva la elección de décimo: ${idiomaSel.value} · ${tecnologiaSel.value}.`
       :"Falta el idioma o la tecnología de décimo. Solicitá una revisión del expediente.")
     : `Elección registrada en Idioma/Tecnología: ${idiomaSel.value} · ${tecnologiaSel.value}.`;
@@ -12542,8 +12552,9 @@ function convResultadoCambio(){
     : `↩️ <strong>Reprobó:</strong> permanecerá en ${NIVELES_MAT[nivelDestino]||nivelDestino}. Elegí una sección de ese nivel; no tiene que ser la misma sección anterior.`;
 
   const eleccion=matEleccionRegistrada(est,nivelDestino);
-  const idioma=eleccion.idioma||(nivelDestino===10?est.destino_borrador?.idioma:"");
-  const tecnologia=eleccion.tecnologia||(nivelDestino===10?est.destino_borrador?.tecnologia:"");
+  const usarBorrador=nivelDestino===10||matNuevoIngresoSinEleccion(est,eleccion);
+  const idioma=eleccion.idioma||(usarBorrador?est.destino_borrador?.idioma:"");
+  const tecnologia=eleccion.tecnologia||(usarBorrador?est.destino_borrador?.tecnologia:"");
   const opciones = (matCupos||[])
     .filter(c=>Number(c.nivel)===nivelDestino && matSeccionCompatible(c,nivelDestino,idioma,tecnologia))
     .sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre)))
@@ -21693,9 +21704,11 @@ function matActualizarDestino(cambioNivel=false,seccionInicial){
   const idioma=document.getElementById('mat-destino-idioma');
   const tecnologia=document.getElementById('mat-destino-tec');
   const registrada=matEleccionRegistrada(matFichaDestino,nivel);
+  const esNuevo=document.querySelector('input[name="mat-tipo"][value="nuevo"]').checked;
+  const ingresoManual=esNuevo&&(!matFichaDestino||matNuevoIngresoSinEleccion(matFichaDestino,registrada));
   for(const [campo,valor] of [[idioma,registrada.idioma],[tecnologia,registrada.tecnologia]]){
     campo.closest('.fg').style.display=nivel>=10?'':'none';
-    campo.disabled=nivel===11||!!valor;
+    campo.disabled=(nivel===11&&!ingresoManual)||!!valor;
     if(campo.disabled)campo.value=valor;
   }
   const anterior=String(seccionInicial||sel.value||'');
@@ -21716,7 +21729,9 @@ function matMostrarDestino(){
   const aviso=document.getElementById('mat-destino-info');
   const idioma=document.getElementById('mat-destino-idioma').value;
   const tecnologia=document.getElementById('mat-destino-tec').value;
-  if(nivel===11&&(!idioma||!tecnologia)){
+  const bloqueado=document.getElementById('mat-destino-idioma').disabled &&
+    document.getElementById('mat-destino-tec').disabled;
+  if(nivel===11&&bloqueado&&(!idioma||!tecnologia)){
     aviso.textContent="Falta el idioma o la tecnología de décimo. Solicitá una revisión del expediente.";
     return;
   }
@@ -22060,6 +22075,9 @@ async function cargarDatosMatricula(){
         } else { agregarEncargadoMat(); }
         sa("alert-mat-modal","✅ Datos cargados desde prematrícula. Completá la información faltante.","success");
       } else {
+        const tipo=data.tipo_ingreso==="nuevo"?"nuevo":"regular";
+        document.querySelector(`input[name="mat-tipo"][value="${tipo}"]`).checked=true;
+        matTipoChange();
         document.getElementById("mat-nivel").value = data.nivel_matricula||"";
         document.getElementById("mat-procedencia").value = data.institucion_procedencia||"";
         const encs = data.encargados||[];

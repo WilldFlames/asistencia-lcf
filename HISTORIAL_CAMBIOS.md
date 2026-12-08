@@ -22,6 +22,7 @@ Cronología consolidada de las entregas y correcciones disponibles. Las reglas v
 | 7 de diciembre | Ajustes tras la jornada de matrícula. Fecha de firma automática en compromiso, aprobación previa de Archivo y matrícula restringida, Convocatoria manual, Pago y habilitación de LCF Familias, beca por ingreso total y firma del funcionario en la carta con horario. |
 | 8 de diciembre | Matrícula 2027 filtra secciones según idioma y tecnología, conserva la elección de décimo al pasar a undécimo y valida compatibilidad también al asignar sección y al resolver Convocatoria. |
 | 8 de diciembre | Se recupera la tecnología de Décimo 2026 según el subgrupo cuando se matricula Undécimo 2027. El origen 10-3 preselecciona 11-2 y Francés. Los otros cuatro grupos de origen quedan en el circuito de Inglés con 11-1, 11-3 y 11-4, según cupo. |
+| 8 de diciembre | Se habilita la elección manual de idioma y tecnología para nuevos ingresos sin registro, incluyendo Undécimo. |
 
 ## Decisiones reemplazadas
 

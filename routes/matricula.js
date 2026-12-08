@@ -197,7 +197,7 @@ router.get("/", canAccess, async (req, res) => {
       ma.subgrupo AS matricula_subgrupo,
       e.idioma, e.tecnologia, eleccion_anterior.idioma AS idioma_heredado,
       eleccion_anterior.tecnologia AS tecnologia_heredada,
-      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11, eleccion_anterior.seccion_destino AS seccion_heredada,
+      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion, eleccion_anterior.seccion_destino AS seccion_heredada,
       e.boleta_entregada,
       e.seccion_id, s.nombre AS seccion_nombre, e.created_at
     FROM estudiantes e
@@ -238,7 +238,7 @@ router.get("/estudiante/:id", canAccess, async (req, res) => {
       ma.subgrupo AS matricula_subgrupo,
       e.idioma, e.tecnologia, eleccion_anterior.idioma AS idioma_heredado,
       eleccion_anterior.tecnologia AS tecnologia_heredada,
-      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11, eleccion_anterior.seccion_destino AS seccion_heredada,
+      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion, eleccion_anterior.seccion_destino AS seccion_heredada,
       e.boleta_entregada,
       e.seccion_id, s.nombre AS seccion_nombre, e.created_at
     FROM estudiantes e
@@ -264,7 +264,7 @@ router.get("/cedula/:cedula", canAccess, async (req, res) => {
   const r = await pool.query(`
     SELECT e.*, s.nombre AS seccion_nombre,s.nivel AS nivel_actual,ma.seccion_id AS matricula_seccion_id,
       eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada,
-      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11, eleccion_anterior.seccion_destino AS seccion_heredada,
+      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion, eleccion_anterior.seccion_destino AS seccion_heredada,
       ma.destino_borrador,ma.firmante_autorizado,ma.pago,it.condicion AS condicion_idioma_tecnologia,
       COALESCE(ma.convocatoria,false) AS convocatoria,
       COALESCE(ma.repitente,false) AS repitente,
@@ -409,10 +409,12 @@ router.post("/guardar", canAccess, async (req, res) => {
         const previa=existe.rows.length?await client.query(`SELECT e.idioma AS est_idioma,e.tecnologia AS est_tecnologia,
           ma.idioma AS mat_idioma,ma.tecnologia AS mat_tecnologia,
           eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada,
-          eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11
+          eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion
           FROM estudiantes e LEFT JOIN matricula ma ON ma.estudiante_id=e.id AND ma.anio=$2 AND ma.estado IS DISTINCT FROM 'eliminada'
           ${unirEleccionAnterior("$2")} WHERE e.id=$1`,[existe.rows[0].id,anioDestino]):{rows:[]};
-        const eleccion=elegirParaMatricula(previa.rows[0]||{},Number(seccion.nivel),req.body,idiomaSeccionMatricula(seccion,anioDestino));
+        const ficha=previa.rows[0]||{nuevo_sin_seccion:tipo_ingreso==="nuevo"};
+        if(tipo_ingreso && tipo_ingreso!=="nuevo")ficha.nuevo_sin_seccion=false;
+        const eleccion=elegirParaMatricula(ficha,Number(seccion.nivel),req.body,idiomaSeccionMatricula(seccion,anioDestino));
         const error=validarEleccionSeccion(seccion,anioDestino,eleccion);
         if(error)return res.status(409).json(error);
       }
@@ -425,7 +427,7 @@ router.post("/guardar", canAccess, async (req, res) => {
           nombre=$1, primer_apellido=$2, segundo_apellido=$3, fecha_nacimiento=$4,
           sexo=$5, nacionalidad=$6, correo=$7, institucion_procedencia=$8,
           provincia=$9, canton=$10, distrito=$11, direccion_exacta=$12,
-          habita_con=$13, habita_con_otro=$14, adecuacion=$15, tipo_ingreso=$16,
+          habita_con=$13, habita_con_otro=$14, adecuacion=$15, tipo_ingreso=COALESCE($16,tipo_ingreso),
           nivel_matricula=$17, enfermedad=$18, medicamento=$19,
           telefonos_emergencia=$20, activo=CASE WHEN archivado THEN activo ELSE true END
         WHERE id=$21
@@ -433,7 +435,7 @@ router.post("/guardar", canAccess, async (req, res) => {
           sexo||null, nacionalidad||null, correo||null, institucion_procedencia||null,
           provincia||null, canton||null, distrito||null, direccion_exacta||null,
           habita_con||null, habita_con_otro||null, adecuacion||'ninguna',
-          tipo_ingreso||'regular', nivel_matricula||null,
+          tipo_ingreso||null, nivel_matricula||null,
           enfermedad||null, medicamento||null, telefonos_emergencia||null, estId]);
     } else {
       const r = await client.query(`
@@ -1095,6 +1097,10 @@ function idiomaSeccionMatricula(seccion,anio){
 function unirEleccionAnterior(anioSql){
   return `LEFT JOIN LATERAL (
     SELECT anterior.idioma,anterior.tecnologia,
+      (e.tipo_ingreso='nuevo' AND e.seccion_id IS NULL AND NOT COALESCE(e.archivado,false)
+        AND NOT EXISTS(SELECT 1 FROM matricula historial
+          WHERE historial.estudiante_id=e.id AND historial.seccion_id IS NOT NULL
+            AND historial.estado IS DISTINCT FROM 'eliminada')) AS nuevo_sin_seccion,
       CASE WHEN decimo.seccion='10-3' THEN 'Francés'
            WHEN decimo.seccion IN ('10-1','10-2','10-4','10-5') THEN 'Inglés' END AS idioma_paso_11,
       CASE WHEN decimo.seccion IN ('10-1','10-2','10-3','10-4','10-5') THEN
@@ -1137,9 +1143,10 @@ function tecnologiaBSeccionMatricula(seccion,anio){
 function elegirParaMatricula(ficha,nivel,solicitud,idiomaSeccion){
   const idioma=(nivel===11&&ficha.idioma_paso_11) || ficha.idioma_heredado || ficha.est_idioma || ficha.mat_idioma;
   const tecnologia=(nivel===11&&ficha.tecnologia_paso_11) || ficha.tecnologia_heredada || ficha.est_tecnologia || ficha.mat_tecnologia;
+  const ingresoManual=nivel===11 && ficha.nuevo_sin_seccion===true && !idioma && !tecnologia;
   return {
-    idioma:idioma || (nivel===10?(solicitud.idioma||idiomaSeccion):null),
-    tecnologia:tecnologia || (nivel===10?(solicitud.tecnologia||null):null)
+    idioma:idioma || (nivel===10?(solicitud.idioma||idiomaSeccion):ingresoManual?solicitud.idioma||null:null),
+    tecnologia:tecnologia || ((nivel===10||ingresoManual)?solicitud.tecnologia||null:null)
   };
 }
 
@@ -1296,7 +1303,7 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
   const historial=await db.query(`SELECT e.idioma AS est_idioma,e.tecnologia AS est_tecnologia,
       m.idioma AS mat_idioma,m.tecnologia AS mat_tecnologia,
       eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada,
-      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,m.subgrupo AS mat_subgrupo,m.seccion_id AS mat_seccion,e.subgrupo AS est_subgrupo,e.seccion_id AS est_seccion,
+      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion,m.subgrupo AS mat_subgrupo,m.seccion_id AS mat_seccion,e.subgrupo AS est_subgrupo,e.seccion_id AS est_seccion,
       origen.nivel AS nivel_actual,e.archivado,
       COALESCE(m.repitente,false) AS repitente
     FROM estudiantes e LEFT JOIN matricula m ON m.estudiante_id=e.id AND m.anio=$2 AND m.estado IS DISTINCT FROM 'eliminada'
@@ -2019,7 +2026,7 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
     const mr = await client.query(`SELECT m.*,e.archivado,e.idioma AS est_idioma,e.tecnologia AS est_tecnologia,
         e.subgrupo AS est_subgrupo,eleccion_anterior.idioma AS idioma_heredado,
         eleccion_anterior.tecnologia AS tecnologia_heredada,
-        eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11
+        eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion
       FROM matricula m JOIN estudiantes e ON e.id=m.estudiante_id
       ${unirEleccionAnterior("$2")}
       WHERE m.estudiante_id=$1 AND m.anio=$2 AND COALESCE(m.estado,'') <> 'eliminada'

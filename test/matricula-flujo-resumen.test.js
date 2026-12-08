@@ -261,6 +261,11 @@ test("matrícula conserva la elección de décimo y limita las secciones de 2027
   assert.equal(validarEleccionSeccion({...frances,tec_b:"Matem/AMPROSA"},2027,eleccion).tec_conflicto,true);
   assert.equal(validarEleccionSeccion(secciones.find(s=>s.nombre==="11-3"),2027,eleccion).idioma_conflicto,true);
   assert.equal(elegirParaMatricula({},11,datos,"Inglés").tecnologia,null);
+  const ingreso={nuevo_sin_seccion:true};
+  assert.equal(elegirParaMatricula(ingreso,11,datos,"Francés").idioma,"Inglés");
+  assert.equal(elegirParaMatricula(ingreso,11,datos,"Francés").tecnologia,"Matem/AMPROSA");
+  assert.equal(elegirParaMatricula({...ingreso,est_idioma:"Francés"},11,datos,"Inglés").tecnologia,null);
+  assert.equal(elegirParaMatricula({...ficha,...ingreso},11,datos,"Inglés").idioma,"Francés");
   const transicion={...ficha,idioma_paso_11:"Inglés",tecnologia_paso_11:"Inglés Conversacional"};
   assert.equal(elegirParaMatricula(transicion,11,datos,"Francés").idioma,"Inglés");
   assert.equal(elegirParaMatricula(transicion,11,datos,"Francés").tecnologia,"Inglés Conversacional");
