@@ -196,7 +196,7 @@ router.get("/", canAccess, async (req, res) => {
       ma.tecnologia AS matricula_tecnologia,
       ma.subgrupo AS matricula_subgrupo,
       e.idioma, e.tecnologia, eleccion_anterior.idioma AS idioma_heredado,
-      eleccion_anterior.tecnologia AS tecnologia_heredada,
+      eleccion_anterior.tecnologia AS tecnologia_heredada, eleccion_anterior.seccion_destino AS seccion_heredada,
       e.boleta_entregada,
       e.seccion_id, s.nombre AS seccion_nombre, e.created_at
     FROM estudiantes e
@@ -236,7 +236,7 @@ router.get("/estudiante/:id", canAccess, async (req, res) => {
       ma.tecnologia AS matricula_tecnologia,
       ma.subgrupo AS matricula_subgrupo,
       e.idioma, e.tecnologia, eleccion_anterior.idioma AS idioma_heredado,
-      eleccion_anterior.tecnologia AS tecnologia_heredada,
+      eleccion_anterior.tecnologia AS tecnologia_heredada, eleccion_anterior.seccion_destino AS seccion_heredada,
       e.boleta_entregada,
       e.seccion_id, s.nombre AS seccion_nombre, e.created_at
     FROM estudiantes e
@@ -261,7 +261,7 @@ router.get("/cedula/:cedula", canAccess, async (req, res) => {
   // Archivo puede consultarse por cédula desde Matrícula.
   const r = await pool.query(`
     SELECT e.*, s.nombre AS seccion_nombre,s.nivel AS nivel_actual,ma.seccion_id AS matricula_seccion_id,
-      eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada,
+      eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada, eleccion_anterior.seccion_destino AS seccion_heredada,
       ma.destino_borrador,ma.firmante_autorizado,ma.pago,it.condicion AS condicion_idioma_tecnologia,
       COALESCE(ma.convocatoria,false) AS convocatoria,
       COALESCE(ma.repitente,false) AS repitente,
@@ -1090,13 +1090,42 @@ function idiomaSeccionMatricula(seccion,anio){
 
 function unirEleccionAnterior(anioSql){
   return `LEFT JOIN LATERAL (
-    SELECT anterior.idioma,anterior.tecnologia
-    FROM matricula anterior JOIN secciones origen ON origen.id=anterior.seccion_id
-    WHERE anterior.estudiante_id=e.id AND anterior.anio<${anioSql}
-      AND anterior.estado IS DISTINCT FROM 'eliminada' AND origen.nivel IN (10,11)
-      AND (NULLIF(anterior.idioma,'') IS NOT NULL OR NULLIF(anterior.tecnologia,'') IS NOT NULL)
-    ORDER BY anterior.anio DESC LIMIT 1
+    SELECT CASE WHEN decimo.seccion='10-3' THEN 'Francés'
+           WHEN decimo.seccion IS NOT NULL THEN COALESCE(NULLIF(anterior.idioma,''),NULLIF(e.idioma,''),'Inglés')
+           ELSE anterior.idioma END AS idioma,
+      CASE WHEN decimo.seccion IS NOT NULL AND UPPER(BTRIM(decimo.subgrupo))='A' THEN 'Inglés Conversacional'
+           WHEN decimo.seccion IS NOT NULL AND UPPER(BTRIM(decimo.subgrupo))='B' THEN 'Diseño Publicitario'
+           ELSE anterior.tecnologia END AS tecnologia,
+      CASE WHEN decimo.seccion='10-3' THEN '11-2' END AS seccion_destino
+    FROM (SELECT 1) base
+    LEFT JOIN LATERAL (
+      SELECT anterior.anio,anterior.idioma,anterior.tecnologia,anterior.subgrupo,origen.nombre,origen.nivel
+      FROM matricula anterior JOIN secciones origen ON origen.id=anterior.seccion_id
+      WHERE anterior.estudiante_id=e.id AND anterior.anio<${anioSql}
+        AND anterior.estado IS DISTINCT FROM 'eliminada' AND origen.nivel IN (10,11)
+        AND ((${anioSql}=2027 AND anterior.anio=2026 AND origen.nivel=10)
+          OR NULLIF(anterior.idioma,'') IS NOT NULL OR NULLIF(anterior.tecnologia,'') IS NOT NULL)
+      ORDER BY anterior.anio DESC LIMIT 1
+    ) anterior ON true
+    LEFT JOIN secciones vigente ON vigente.id=e.seccion_id
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN ${anioSql}=2027 AND anterior.anio=2026 AND anterior.nivel=10 THEN anterior.nombre
+             WHEN ${anioSql}=2027 AND anterior.anio IS DISTINCT FROM 2026
+               AND EXISTS(SELECT 1 FROM anios_lectivos WHERE anio=2026 AND estado='activo')
+               THEN CASE WHEN vigente.nivel=10 THEN vigente.nombre
+                    WHEN e.archivado AND e.seccion_archivo LIKE '10-%' THEN e.seccion_archivo END
+             END AS seccion,
+        CASE WHEN anterior.anio=2026 AND anterior.nivel=10
+             THEN COALESCE(NULLIF(BTRIM(anterior.subgrupo),''),e.subgrupo)
+             ELSE e.subgrupo END AS subgrupo
+    ) decimo
   ) eleccion_anterior ON true`;
+}
+
+function tecnologiaBSeccionMatricula(seccion,anio){
+  if(anio===2027 && Number(seccion.nivel)===11 && (seccion.nombre==="11-2" || !seccion.tec_b))
+    return "Diseño Publicitario";
+  return seccion.tec_b;
 }
 
 function elegirParaMatricula(ficha,nivel,solicitud,idiomaSeccion){
@@ -1129,7 +1158,8 @@ async function seccionDestinoMatricula(db,id,anio){
     LEFT JOIN secciones_idioma si ON si.seccion_id=s.id AND si.anio=$2
     LEFT JOIN secciones_config sc ON sc.seccion_id=s.id AND sc.anio=$2
     WHERE s.id=$1`,[id,anio]);
-  return r.rows[0];
+  const seccion=r.rows[0];
+  return seccion&&{...seccion,tec_b:tecnologiaBSeccionMatricula(seccion,anio)};
 }
 
 // ── CUPOS POR SECCIÓN PARA UN AÑO (con desglose por subgrupo A/B) ────────
@@ -1192,6 +1222,7 @@ router.get("/cupos/:anio", canAccess, async (req, res) => {
   res.json(r.rows.map(x => ({
     ...x,
     idioma_matricula:idiomaSeccionMatricula(x,anio),
+    tec_b:tecnologiaBSeccionMatricula(x,anio),
     max: MAX_CUPO,
     max_repitentes: MAX_REPITENTES,
     max_subgrupo: MAX_SUB,

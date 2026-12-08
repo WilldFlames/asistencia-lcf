@@ -262,3 +262,19 @@ test("matrícula conserva la elección de décimo y limita las secciones de 2027
   assert.equal(validarEleccionSeccion(secciones.find(s=>s.nombre==="11-3"),2027,eleccion).idioma_conflicto,true);
   assert.equal(elegirParaMatricula({},11,datos,"Inglés").tecnologia,null);
 });
+
+test("Décimo 2026 aporta el subgrupo y la sección de origen para Undécimo 2027",()=>{
+  const vm=require("node:vm");
+  const fuente=matricula.slice(matricula.indexOf("function unirEleccionAnterior"),matricula.indexOf("function elegirParaMatricula"));
+  const {unirEleccionAnterior,tecnologiaBSeccionMatricula}=vm.runInNewContext(
+    fuente+"\n({unirEleccionAnterior,tecnologiaBSeccionMatricula})");
+  const sql=unirEleccionAnterior("$2");
+  assert.match(sql,/anterior\.anio=2026 AND anterior\.nivel=10/);
+  assert.match(sql,/decimo\.seccion='10-3' THEN 'Francés'/);
+  assert.match(sql,/subgrupo\)\)='A' THEN 'Inglés Conversacional'/);
+  assert.match(sql,/subgrupo\)\)='B' THEN 'Diseño Publicitario'/);
+  assert.match(sql,/decimo\.seccion='10-3' THEN '11-2'/);
+  assert.equal(tecnologiaBSeccionMatricula({nivel:11,nombre:"11-2",tec_b:null},2027),"Diseño Publicitario");
+  assert.equal(tecnologiaBSeccionMatricula({nivel:11,nombre:"11-3",tec_b:"Matem/AMPROSA"},2027),"Matem/AMPROSA");
+  assert.equal(tecnologiaBSeccionMatricula({nivel:11,nombre:"11-2",tec_b:null},2026),null);
+});

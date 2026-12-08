@@ -12395,7 +12395,9 @@ async function abrirAsignarSeccion(id, nombre, nivel){
       :"Falta el idioma o la tecnología de décimo. Solicitá una revisión del expediente.")
     : `Elección registrada en Idioma/Tecnología: ${idiomaSel.value} · ${tecnologiaSel.value}.`;
 
-  filtrarSeccionesAsignacion(fut.seccion_id);
+  const sugerida=Number(nivel)===11?matCupos.find(c=>c.nombre===est.seccion_heredada):null;
+  const anterior=matCupos.find(c=>Number(c.seccion_id)===Number(fut.seccion_id));
+  filtrarSeccionesAsignacion((matSeccionCompatible(anterior,Number(nivel),idiomaSel.value,tecnologiaSel.value)?fut.seccion_id:null)||sugerida?.seccion_id);
   document.getElementById("modal-asignar-seccion").classList.add("show");
 }
 
@@ -12550,9 +12552,13 @@ function convResultadoCambio(){
       const disabled = llena && ME.rol !== 'admin' ? 'disabled' : '';
       return `<option value="${c.seccion_id}" data-llena="${llena?1:0}" ${disabled}>${htmlSeguro(c.nombre)} — ${c.ocupados||0}/${c.max||26}${llena?' · LLENA':` · ${c.disponibles} campos`}</option>`;
     });
-  document.getElementById("conv-seccion").innerHTML = opciones.length
+  const selector=document.getElementById("conv-seccion");
+  selector.innerHTML = opciones.length
     ? '<option value="">— Seleccionar sección —</option>'+opciones.join('')
     : '<option value="">No hay secciones compatibles con la elección registrada</option>';
+  const sugerida=nivelDestino===11?matCupos.find(c=>c.nombre===est.seccion_heredada):null;
+  if(sugerida&&[...selector.options].some(o=>!o.disabled&&o.value===String(sugerida.seccion_id)))
+    selector.value=String(sugerida.seccion_id);
 }
 
 async function confirmarResolverConvocatoria(){
@@ -21697,7 +21703,9 @@ function matActualizarDestino(cambioNivel=false,seccionInicial){
     matSeccionCompatible(c,nivel,idioma.value,tecnologia.value));
   sel.innerHTML='<option value="">— Elegir sección —</option>'+secciones.map(c=>
     `<option value="${c.seccion_id}">${htmlSeguro(c.nombre)} · ${c.disponibles} libres${c.idioma_matricula==='Francés'?' · Francés':''}</option>`).join('');
-  if(secciones.some(c=>String(c.seccion_id)===anterior))sel.value=anterior;
+  const preseleccion=secciones.find(c=>String(c.seccion_id)===anterior)
+    || (nivel===11?secciones.find(c=>c.nombre===matFichaDestino?.seccion_heredada):null);
+  if(preseleccion)sel.value=String(preseleccion.seccion_id);
   matMostrarDestino();
 }
 
