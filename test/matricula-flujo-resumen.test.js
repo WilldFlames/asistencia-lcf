@@ -51,7 +51,7 @@ test("la lista de matrícula evita recargas superpuestas y pagina el padrón",()
 test("guardar matrícula refresca solo el estudiante afectado",()=>{
   assert.match(matricula,/router\.get\("\/estudiante\/:id"/);
   assert.match(frontend,/async function matRefrescarEstudiante/);
-  assert.match(frontend,/api\(`\/api\/matricula\/estudiante\/\$\{id\}\?anio=\$\{matAnio\}`\)/);
+  assert.match(frontend,/api\(`\/api\/matricula\/estudiante\/\$\{id\}\?anio=\$\{anio\}`\)/);
   assert.match(frontend,/await matRefrescarEstudiante\(id\)/);
   assert.match(frontend,/await matRefrescarEstudiante\(id,\{eliminado:true\}\)/);
 });
@@ -288,4 +288,26 @@ test("Décimo 2026 aporta el subgrupo y la sección de origen para Undécimo 202
   assert.equal(tecnologiaBSeccionMatricula({nivel:11,nombre:"11-2",tec_b:null},2027),"Diseño Publicitario");
   assert.equal(tecnologiaBSeccionMatricula({nivel:11,nombre:"11-3",tec_b:"Matem/AMPROSA"},2027),"Diseño Publicitario");
   assert.equal(tecnologiaBSeccionMatricula({nivel:11,nombre:"11-2",tec_b:null},2026),null);
+});
+
+test("las tarjetas cuentan matrículas completadas en el nivel de la sección asignada",()=>{
+  const vm=require("node:vm");
+  const funciones=frontend.slice(frontend.indexOf("function nivelMatriculaCompletada"),frontend.indexOf("function filtrarNivel"));
+  const resumen={innerHTML:""};
+  const completa={matricula_completada:true,matricula_estado:"completa"};
+  const matData=[
+    {...completa,nivel_matricula:9,nivel_seccion_matricula:10},
+    {...completa,nivel_seccion_matricula:11},
+    {matricula_completada:false,nivel_seccion_matricula:10},
+    {...completa,matricula_estado:"pendiente_matricula",nivel_seccion_matricula:10},
+    {...completa,matricula_estado:"eliminada",nivel_seccion_matricula:10},
+    {...completa,convocatoria_estado:"pendiente",nivel_seccion_matricula:10},
+    {...completa,nivel_seccion_matricula:null}
+  ];
+  vm.runInNewContext(funciones+"\nrenderResumenNiveles()",{
+    matData,document:{getElementById:()=>resumen}
+  });
+  assert.match(resumen.innerHTML,/filtrarNivel\(10,true\)"[\s\S]*?>1<\/div>\s*<div[^>]*>Décimo/);
+  assert.match(resumen.innerHTML,/filtrarNivel\(11,true\)"[\s\S]*?>1<\/div>\s*<div[^>]*>Undécimo/);
+  assert.match(resumen.innerHTML,/>2<\/div>\s*<div[^>]*>Total/);
 });

@@ -190,6 +190,7 @@ router.get("/", canAccess, async (req, res) => {
       COALESCE(ma.repitente,false) AS repitente,
       ma.convocatoria_estado, ma.nivel_solicitado, ma.nivel_origen,
       ma.convocatoria_resuelta_at,
+      COALESCE(destino.nivel, CASE WHEN $2 THEN s.nivel END) AS nivel_seccion_matricula,
       ma.seccion_id AS matricula_seccion_id,
       ma.seccion_nombre AS matricula_seccion_nombre,
       ma.idioma AS matricula_idioma,
@@ -203,6 +204,7 @@ router.get("/", canAccess, async (req, res) => {
     FROM estudiantes e
     LEFT JOIN secciones s ON s.id=e.seccion_id
     LEFT JOIN matricula ma ON ma.estudiante_id=e.id AND ma.anio=$1
+    LEFT JOIN secciones destino ON destino.id=ma.seccion_id
     LEFT JOIN idioma_tecnologia_transicion it ON it.estudiante_id=e.id AND it.anio=$1
     ${unirEleccionAnterior("$1")}
     WHERE (e.activo=true AND COALESCE(e.archivado,false)=false OR ma.reingreso_archivo=true AND ma.completada=true)
@@ -231,6 +233,7 @@ router.get("/estudiante/:id", canAccess, async (req, res) => {
       COALESCE(ma.repitente,false) AS repitente,
       ma.convocatoria_estado, ma.nivel_solicitado, ma.nivel_origen,
       ma.convocatoria_resuelta_at,
+      COALESCE(destino.nivel, CASE WHEN $3 THEN s.nivel END) AS nivel_seccion_matricula,
       ma.seccion_id AS matricula_seccion_id,
       ma.seccion_nombre AS matricula_seccion_nombre,
       ma.idioma AS matricula_idioma,
@@ -244,6 +247,7 @@ router.get("/estudiante/:id", canAccess, async (req, res) => {
     FROM estudiantes e
     LEFT JOIN secciones s ON s.id=e.seccion_id
     LEFT JOIN matricula ma ON ma.estudiante_id=e.id AND ma.anio=$2
+    LEFT JOIN secciones destino ON destino.id=ma.seccion_id
     LEFT JOIN idioma_tecnologia_transicion it ON it.estudiante_id=e.id AND it.anio=$2
     ${unirEleccionAnterior("$2")}
     WHERE e.id=$1 AND (e.activo=true AND COALESCE(e.archivado,false)=false OR ma.reingreso_archivo=true AND ma.completada=true)

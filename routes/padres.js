@@ -117,12 +117,32 @@ async function hijosDe(cedula){
     FROM encargados enc
     JOIN estudiantes e ON e.id = enc.estudiante_id
     LEFT JOIN secciones s ON s.id = e.seccion_id
-    WHERE REPLACE(REPLACE(REPLACE(enc.cedula,'-',''),'.',''),' ','') = $1
+    WHERE regexp_replace(translate(enc.cedula,'./-' || chr(92),''),'[[:space:]]','','g') = $1
       AND enc.cedula IS NOT NULL AND enc.cedula <> ''
       AND COALESCE(enc.es_principal,false) = true
       AND e.activo = true AND (e.archivado = false OR e.archivado IS NULL)
     ORDER BY e.primer_apellido, e.segundo_apellido, e.nombre
   `, [ced]);
+  return r.rows;
+}
+
+// Una matrícula del próximo curso confirma el reingreso. La ficha operativa
+// sigue en Archivo hasta aplicar ese curso, así que solo se muestra el comprobante.
+async function reingresosProgramadosDe(cedula,anioActivo){
+  const r=await pool.query(`
+    SELECT DISTINCT e.id,e.nombre,e.primer_apellido,e.segundo_apellido,
+      m.anio,s.nombre AS seccion_nombre
+    FROM encargados enc
+    JOIN estudiantes e ON e.id=enc.estudiante_id AND e.archivado=true
+    JOIN matricula m ON m.estudiante_id=e.id AND m.reingreso_archivo=true
+      AND m.completada=true AND m.estado IS DISTINCT FROM 'eliminada'
+    JOIN anios_lectivos al ON al.anio=m.anio AND al.estado='preparacion'
+    JOIN secciones s ON s.id=m.seccion_id
+    WHERE regexp_replace(translate(enc.cedula,'./-' || chr(92),''),'[[:space:]]','','g')=$1
+      AND enc.es_principal=true AND m.anio=$2+1
+      AND NOT (COALESCE(m.convocatoria,false) AND m.convocatoria_estado IS NOT DISTINCT FROM 'pendiente')
+    ORDER BY e.primer_apellido,e.segundo_apellido,e.nombre
+  `,[limpiarCedula(cedula),anioActivo]);
   return r.rows;
 }
 
@@ -282,6 +302,7 @@ router.post("/logout", async (req, res) => {
 });
 
 router.get("/me", async (req, res) => {
+  res.set("Cache-Control","no-store");
   const p = req.session && req.session.padre;
   if(!p) return res.json({ autenticado: false });
   if(p.modo_prueba){
@@ -290,10 +311,12 @@ router.get("/me", async (req, res) => {
       await saveSession(req);
       return res.json({ autenticado:false });
     }
-    const hijos = await hijosDe(p.cedula);
     const anio = await obtenerAnioActivo();
-    const calendario = await obtenerCalendario(anio);
-    return res.json({ autenticado:true, padre:p, primer_login:false, hijos, anio_activo:anio, calendario, solo_lectura:true });
+    const [hijos,reingresos_programados,calendario]=await Promise.all([
+      hijosDe(p.cedula),reingresosProgramadosDe(p.cedula,anio),obtenerCalendario(anio)
+    ]);
+    return res.json({ autenticado:true, padre:p, primer_login:false, hijos, reingresos_programados,
+      anio_activo:anio, calendario, solo_lectura:true });
   }
   // Verificar sesión única también aquí
   const r = await pool.query("SELECT sid_activo, primer_login, activo, servicio_habilitado FROM padres_acceso WHERE cedula=$1", [p.cedula]);
@@ -301,10 +324,12 @@ router.get("/me", async (req, res) => {
     req.session.destroy(()=>{});
     return res.json({ autenticado: false });
   }
-  const hijos = await hijosDe(p.cedula);
   const anio = await obtenerAnioActivo();
-  const calendario = await obtenerCalendario(anio);
-  res.json({ autenticado: true, padre: p, primer_login: r.rows[0].primer_login, hijos, anio_activo:anio, calendario });
+  const [hijos,reingresos_programados,calendario]=await Promise.all([
+    hijosDe(p.cedula),reingresosProgramadosDe(p.cedula,anio),obtenerCalendario(anio)
+  ]);
+  res.json({ autenticado:true, padre:p, primer_login:r.rows[0].primer_login, hijos, reingresos_programados,
+    anio_activo:anio, calendario });
 });
 
 router.get("/config", requirePadre, async (req,res)=>{

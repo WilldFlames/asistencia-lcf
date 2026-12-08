@@ -1049,7 +1049,7 @@ tr:hover td{background:#f8fafc;}
     </div>
 
     <!-- Tabs de contenido -->
-    <div class="pp-tabs">
+    <div class="pp-tabs" id="pp-detalle-tabs">
       <button class="pp-tab" data-tab="inicio" onclick="ppTab('inicio')"><span class="pp-tab-icon">🏠</span><span>Inicio</span></button>
       <button class="pp-tab" data-tab="asistencia" onclick="ppTab('asistencia')"><span class="pp-tab-icon">✅</span><span>Asistencia</span></button>
       <button class="pp-tab" data-tab="conducta" onclick="ppTab('conducta')"><span class="pp-tab-icon">🧭</span><span>Conducta</span></button>
@@ -3194,8 +3194,8 @@ tr:hover td{background:#f8fafc;}
       <div id="mat-reingresos-lista"></div>
     </details>
 
-    <!-- Resumen por nivel -->
-    <div id="mat-resumen-niveles" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;"></div>
+    <div id="mat-resumen-titulo" style="font-size:12px;font-weight:bold;margin-top:14px;">Matrículas completadas con sección</div>
+    <div id="mat-resumen-niveles" aria-labelledby="mat-resumen-titulo" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;"></div>
   </div>
 
   <!-- WIDGET DE CUPOS -->
@@ -6312,7 +6312,7 @@ async function doLogin(){
     if(loginEsPadre){
       const d=await api("/api/padres/login","POST",{cedula:ced,password:pas});
       if(!d)return;
-      PP = { padre: d.padre, hijos: d.hijos };
+      PP = { padre:d.padre, hijos:d.hijos };
       document.getElementById("login-screen").classList.remove("show");
       if(d.primer_login){
         window.esPadreCambioPass = true;
@@ -11639,7 +11639,7 @@ let matEncsPage = []; // encargados en memoria antes de guardar
 // ════════════════════════════════════
 //  MATRÍCULA — VISTA Y SECCIÓN
 // ════════════════════════════════════
-let matData = [], matNivelFiltro = 0, matSoloPendientes = false;
+let matData = [], matNivelFiltro = 0, matSoloPendientes = false, matSoloCompletadas = false;
 let matPagina = 1;
 const MAT_POR_PAGINA = 60;
 let matCargaPromesa = null;
@@ -11711,6 +11711,7 @@ async function iniciarMatricula(forzar=false){
   const token = ++matCargaToken;
   const estadoCarga=document.getElementById('mat-carga-estado');
   const btnActualizar=document.getElementById('mat-btn-actualizar');
+  if(matUltimaCargaAnio!==anioSolicitado)document.getElementById("mat-resumen-niveles")?.replaceChildren();
   if(estadoCarga) estadoCarga.style.display='';
   if(btnActualizar) btnActualizar.disabled=true;
   if(!matData.length){
@@ -12070,25 +12071,39 @@ async function matAplicarAnio(){
   }catch(e){ sa("alert-mat", e.message, "danger"); }
 }
 
+function nivelMatriculaCompletada(estudiante){
+  if(estudiante.matricula_completada!==true || estudiante.matricula_estado==="eliminada" ||
+    estudiante.matricula_estado==="pendiente_matricula" || estudiante.convocatoria_estado==="pendiente")return null;
+  const nivel=Number(estudiante.nivel_seccion_matricula);
+  return Number.isInteger(nivel)&&nivel>=7&&nivel<=11?nivel:null;
+}
+
 function renderResumenNiveles(){
   const NOM = {7:"Sétimo",8:"Octavo",9:"Noveno",10:"Décimo",11:"Undécimo"};
   const conteos = {7:0,8:0,9:0,10:0,11:0};
-  matData.forEach(e=>{ if(conteos[e.nivel_matricula]!==undefined) conteos[e.nivel_matricula]++; });
+  let total=0;
+  for(const estudiante of matData){
+    const nivel=nivelMatriculaCompletada(estudiante);
+    if(nivel===null)continue;
+    conteos[nivel]++;
+    total++;
+  }
   const colores = {7:"var(--azul)",8:"#7c3aed",9:"var(--verde)",10:"var(--naranja)",11:"var(--rojo)"};
   const el = document.getElementById("mat-resumen-niveles");
   if(!el) return;
   el.innerHTML = Object.entries(NOM).map(([n,nom])=>`
-    <div style="text-align:center;padding:10px 16px;background:#f8fafc;border:2px solid ${colores[n]}33;border-radius:10px;cursor:pointer;" onclick="filtrarNivel(${n})">
+    <div style="text-align:center;padding:10px 16px;background:#f8fafc;border:2px solid ${colores[n]}33;border-radius:10px;cursor:pointer;" onclick="filtrarNivel(${n},true)">
       <div style="font-size:26px;font-weight:bold;color:${colores[n]};">${conteos[n]}</div>
       <div style="font-size:12px;font-weight:bold;color:#374151;">${nom}</div>
     </div>`).join("") +
-    `<div style="text-align:center;padding:10px 16px;background:#f8fafc;border:2px solid #37415133;border-radius:10px;">
-      <div style="font-size:26px;font-weight:bold;color:#374151;">${matData.length}</div>
+    `<div style="text-align:center;padding:10px 16px;background:#f8fafc;border:2px solid #37415133;border-radius:10px;cursor:pointer;" onclick="filtrarNivel(0,true)">
+      <div style="font-size:26px;font-weight:bold;color:#374151;">${total}</div>
       <div style="font-size:12px;font-weight:bold;color:#374151;">Total</div>
     </div>`;
 }
 
-function filtrarNivel(nivel){
+function filtrarNivel(nivel,soloCompletadas=false){
+  matSoloCompletadas=soloCompletadas;
   matNivelFiltro = nivel;
   matSoloPendientes = false;
   matPagina = 1;
@@ -12099,6 +12114,7 @@ function filtrarNivel(nivel){
 }
 
 function filtrarPendientesMatricula(){
+  matSoloCompletadas=false;
   matNivelFiltro=0; matSoloPendientes=true; matPagina=1;
   document.querySelectorAll('.mat-nivel-tab').forEach(btn=>btn.classList.remove('active'));
   document.getElementById('mat-tab-pendientes')?.classList.add('active');
@@ -12127,7 +12143,15 @@ function renderMatPaginacion(total,totalPaginas,inicio,fin){
 function renderMatricula(){
   const tipos = {regular:"Regular",prematricula:"Prematrícula",nuevo:"Nuevo ingreso"};
   const COLORES_TIPO = {regular:"#e0f2fe",prematricula:"#fef9c3",nuevo:"#dcfce7"};
-  let listaCompleta = matNivelFiltro===0 ? matData : matData.filter(e=>e.nivel_matricula==matNivelFiltro);
+  let listaCompleta=matData;
+  if(matSoloCompletadas){
+    listaCompleta=matData.filter(e=>{
+      const nivel=nivelMatriculaCompletada(e);
+      return nivel!==null && (!matNivelFiltro||nivel===matNivelFiltro);
+    });
+  }else if(matNivelFiltro){
+    listaCompleta=matData.filter(e=>Number(e.nivel_matricula)===matNivelFiltro);
+  }
   if(matSoloPendientes) listaCompleta=listaCompleta.filter(e=>e.matricula_estado==='pendiente_matricula');
   const totalPaginas=Math.max(1,Math.ceil(listaCompleta.length/MAT_POR_PAGINA));
   matPagina=Math.min(Math.max(1,matPagina),totalPaginas);
@@ -12152,7 +12176,7 @@ function renderMatricula(){
     <td><code>${e.cedula}</code></td>
       <td><strong>${nombreEstudianteLista(e)}</strong>${badgeBoleta}</td>
     <td><span class="badge" style="background:${COLORES_TIPO[e.tipo_ingreso]||'#e0f2fe'};color:#374151;">${tipos[e.tipo_ingreso]||e.tipo_ingreso}</span></td>
-    <td style="font-weight:bold;">${NIVELES_MAT[e.nivel_matricula]||'—'}</td>
+    <td style="font-weight:bold;">${NIVELES_MAT[matSoloCompletadas?nivelMatriculaCompletada(e):e.nivel_matricula]||'—'}</td>
     <td>${matSeccionCelda(e)}
     </td>
     <td>${matEstadoHTML(e)}</td>
@@ -12189,12 +12213,14 @@ function matAsignacionDesdeFila(e){
 // relacionados. Evita volver a descargar y reconstruir cientos de filas.
 async function matRefrescarEstudiante(estudianteId,{eliminado=false}={}){
   const id=Number(estudianteId);
+  const anio=matAnio;
   const peticiones=[
-    eliminado ? Promise.resolve(null) : api(`/api/matricula/estudiante/${id}?anio=${matAnio}`),
-    api(`/api/matricula/cupos/${matAnio}`).catch(()=>matCupos),
-    api(`/api/matricula/restricciones/${matAnio}`).catch(()=>matRestricciones)
+    eliminado ? Promise.resolve(null) : api(`/api/matricula/estudiante/${id}?anio=${anio}`),
+    api(`/api/matricula/cupos/${anio}`).catch(()=>matCupos),
+    api(`/api/matricula/restricciones/${anio}`).catch(()=>matRestricciones)
   ];
   const [fila,cupos,restricciones]=await Promise.all(peticiones);
+  if(anio!==matAnio)return;
   const indice=matData.findIndex(e=>Number(e.id)===id);
   if(!fila || eliminado){
     if(indice>=0) matData.splice(indice,1);
@@ -18508,17 +18534,14 @@ async function iniciarPortalPadres(){
   const escudoFuente=document.querySelector("#login-screen .auth-box img");
   if(escudoFuente) document.getElementById("pp-shield").src=escudoFuente.src;
   try{
-    const cfg=await api('/api/padres/config');
-    if(cfg?.anio_activo) ANIO_LECTIVO_ACTIVO=Number(cfg.anio_activo);
-    if(cfg?.calendario) CALENDARIO_LECTIVO=cfg.calendario;
-  }catch{}
-  const hijos = PP?.hijos || [];
-  if(!hijos.length){
-    document.getElementById("pp-hijos-tabs").innerHTML = '<div class="card" style="width:100%;">No hay estudiantes activos asociados a su cédula.</div>';
-    return;
-  }
-  ppHijoActual = ppHijoActual && hijos.find(h=>h.id===ppHijoActual.id) ? ppHijoActual : hijos[0];
-  ppRenderHijosTabs();
+    const estado=await api("/api/padres/me");
+    if(!estado?.autenticado){
+      window.location.reload();
+      return;
+    }
+    ppActualizarFamilia(estado);
+  }catch{ppMostrarFamilia();}
+
   const tabSolicitada=new URLSearchParams(location.search).get('abrir');
   const tabsPermitidas=['inicio','asistencia','conducta','avisos','porteria','permisos','horario','citas'];
   ppTab(tabsPermitidas.includes(tabSolicitada)?tabSolicitada:'inicio');
@@ -18529,15 +18552,43 @@ async function iniciarPortalPadres(){
   ppIniciarAutoRefresh();
 }
 
+function ppActualizarFamilia(estado){
+  PP.hijos=estado.hijos||[];
+  PP.reingresos_programados=estado.reingresos_programados||[];
+  if(estado.anio_activo) ANIO_LECTIVO_ACTIVO=Number(estado.anio_activo);
+  if(estado.calendario) CALENDARIO_LECTIVO=estado.calendario;
+  ppMostrarFamilia();
+}
+
+function ppMostrarFamilia(){
+  const hijos=PP?.hijos||[];
+  ppHijoActual=hijos.find(h=>h.id===ppHijoActual?.id)||hijos[0]||null;
+  document.getElementById("pp-detalle-tabs").style.display=ppHijoActual?"":"none";
+  ppRenderHijosTabs();
+}
+
 function ppRenderHijosTabs(){
   const hijos = PP?.hijos || [];
+  const activosPorId=new Set(hijos.map(h=>h.id));
+  const programados=(PP?.reingresos_programados||[]).filter(h=>!activosPorId.has(h.id));
   const contenedor=document.getElementById("pp-hijos-tabs");
-  contenedor.classList.toggle("single",hijos.length===1);
-  contenedor.innerHTML = hijos.map(h=>`
-    <button class="pp-student-card ${ppHijoActual&&h.id===ppHijoActual.id?'active':''}" onclick="ppSelHijo(${h.id})">
+  contenedor.classList.toggle("single",hijos.length+programados.length===1);
+  if(!hijos.length&&!programados.length){
+    contenedor.innerHTML='<div class="card" style="width:100%;">No hay estudiantes asociados a su cédula.</div>';
+    return;
+  }
+  const activos=hijos.map(h=>`
+    <button class="pp-student-card ${h.id===ppHijoActual?.id?'active':''}" onclick="ppSelHijo(${h.id})">
       <div class="pp-student-name">🎒 ${htmlSeguro(ppNombreAmigable(nombrePersona(h)))}</div>
       <div class="pp-student-meta">Sección ${htmlSeguro(h.seccion_nombre||'—')} · Curso lectivo ${ANIO_LECTIVO_ACTIVO}</div>
-    </button>`).join("");
+    </button>`);
+  const proximos=programados.map(h=>`
+    <div class="pp-student-card" style="cursor:default;">
+      <div class="pp-student-name">🎒 ${htmlSeguro(ppNombreAmigable(nombrePersona(h)))}</div>
+      <div class="pp-student-meta">Matrícula confirmada · Sección ${htmlSeguro(h.seccion_nombre)} · Curso lectivo ${htmlSeguro(h.anio)}</div>
+      <div class="pp-help">Los datos escolares estarán disponibles cuando se active el curso lectivo.</div>
+    </div>`);
+  contenedor.innerHTML=activos.concat(proximos).join("");
 }
 
 function ppNombreAmigable(valor){
@@ -18556,11 +18607,12 @@ function ppTab(tab){
   ppTabActual = tab;
   ['inicio','horario','porteria','permisos','asistencia','conducta','avisos','citas'].forEach(t=>{
     const c = document.getElementById(`pp-cont-${t}`);
-    if(c) c.style.display = t===tab ? '' : 'none';
+    if(c) c.style.display = ppHijoActual && t===tab ? '' : 'none';
   });
   document.querySelectorAll('.pp-tab').forEach(b=>{
     b.classList.toggle('active',b.dataset.tab===tab);
   });
+  if(!ppHijoActual)return;
   if(tab==='inicio')     ppCargarInicio();
   if(tab==='avisos')     ppCargarAvisos();
   if(tab==='horario')    ppCargarHorario();
@@ -18896,18 +18948,25 @@ async function ppCancelarCita(id){
 let ppRefreshTimer = null;
 let ppUltimoRefresh = null;
 
-function ppRefrescarPestaña(){
-  if(!ppTabActual) return;
-  if(ppTabActual==='inicio')     ppCargarInicio();
-  if(ppTabActual==='avisos')     ppCargarAvisos();
-  if(ppTabActual==='horario')    ppCargarHorario();
-  if(ppTabActual==='porteria')   ppCargarPorteria();
-  if(ppTabActual==='permisos')   ppCargarPermisos();
-  if(ppTabActual==='asistencia') ppCargarAsistencia();
-  if(ppTabActual==='conducta')   ppCargarConducta();
-  if(ppTabActual==='citas')      ppCargarCitas();
-  ppUltimoRefresh = new Date();
-  ppActualizarLabelRefresh();
+let ppConsultaFamilia=false;
+
+async function ppRefrescarPestaña(){
+  if(ppConsultaFamilia||!PP)return;
+  ppConsultaFamilia=true;
+  const sesion=PP;
+  try{
+    const estado=await api("/api/padres/me");
+    if(PP!==sesion)return;
+    if(!estado?.autenticado){
+      window.location.reload();
+      return;
+    }
+    ppActualizarFamilia(estado);
+    ppTab(ppTabActual);
+    ppUltimoRefresh=new Date();
+    ppActualizarLabelRefresh();
+  }catch{}
+  finally{ppConsultaFamilia=false;}
 }
 
 function ppRefrescarAhora(){
@@ -25019,7 +25078,7 @@ async function cargarHistorialIntercambios(){
     try{
       const vista=await api("/api/padres/me");
       if(vista?.autenticado && vista.padre?.modo_prueba){
-        PP={ padre:vista.padre, hijos:vista.hijos };
+        PP={ padre:vista.padre, hijos:vista.hijos, reingresos_programados:vista.reingresos_programados };
         document.getElementById("login-screen").classList.remove("show");
         iniciarPortalPadres();
         return;
@@ -25036,7 +25095,7 @@ async function cargarHistorialIntercambios(){
     try{
       const p=await api("/api/padres/me");
       if(p?.autenticado){
-        PP={ padre: p.padre, hijos: p.hijos };
+        PP={ padre:p.padre, hijos:p.hijos, reingresos_programados:p.reingresos_programados };
         document.getElementById("login-screen").classList.remove("show");
         if(p.primer_login){
           window.esPadreCambioPass = true;

@@ -32,3 +32,21 @@ test("el administrador puede abrir y reconocer claramente el portal de prueba", 
   assert.match(html, /p\.modo_prueba \? "Volver al sistema" : "Salir"/);
   assert.match(html, /vista\.padre\?\.modo_prueba/);
 });
+
+test("LCF Familias muestra reingresos confirmados sin darles acceso a la ficha antes de activar el curso",()=>{
+  const programados=padres.slice(padres.indexOf("async function reingresosProgramadosDe"),
+    padres.indexOf("async function requirePadre"));
+  assert.match(programados,/e\.archivado=true/);
+  assert.match(programados,/m\.reingreso_archivo=true/);
+  assert.match(programados,/m\.completada=true AND m\.estado IS DISTINCT FROM 'eliminada'/);
+  assert.match(programados,/al\.estado='preparacion'/);
+  assert.match(programados,/enc\.es_principal=true AND m\.anio=\$2\+1/);
+
+  const autorizacion=padres.slice(padres.indexOf("async function hijoDelPadre"),padres.indexOf('router.post("/login"'));
+  assert.match(autorizacion,/await hijosDe\(req\.session\.padre\.cedula\)/);
+  assert.doesNotMatch(autorizacion,/reingresosProgramadosDe/);
+
+  const refrescar=html.slice(html.indexOf("async function ppRefrescarPestaña"),html.indexOf("function ppRefrescarAhora"));
+  assert.match(refrescar,/await api\("\/api\/padres\/me"\)/);
+  assert.match(refrescar,/ppActualizarFamilia\(estado\)/);
+});
