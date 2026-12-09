@@ -28,17 +28,17 @@ test('cada boleta se conserva antes del retiro individual y del cierre anual',()
   assert.match(db,/CREATE TABLE IF NOT EXISTS expediente_conducta_detalle/);
   assert.match(db,/UNIQUE\(estudiante_id, boleta_origen_id\)/);
   assert.match(conducta,/INSERT INTO expediente_conducta_detalle/);
-  assert.match(conducta,/infraccion_descripcion,observacion,materia_nombre,responsable_nombre,registrado_por_nombre/);
+  assert.match(conducta,/infraccion_descripcion,observacion,materia_nombre,responsable_nombre,registrado_por_nombre,aplica_rebajo/);
   assert.match(estudiantes,/archivarConductaDetallada\(pool,\{estudianteId:est\.id,anio:anioArchivo\}\)/);
-  assert.ok(matricula.indexOf('archivarConductaDetallada(client,{anio:anioAnt})')<matricula.indexOf('DELETE FROM boletas_conducta'));
+  assert.ok(matricula.indexOf('archivarConductaDetallada(client,{anio:anioAnt})')<matricula.indexOf('DELETE FROM asignaciones'));
 });
 
 test('el cierre anual rescata también a estudiantes archivados con notas parciales',()=>{
-  assert.match(calificaciones,/calcularPromediosParaArchivo = async function\(client, profesor_id, seccion_id, materia_id, subgrupo, periodo, estudianteId = null\)/);
+  assert.match(calificaciones,/calcularPromediosParaArchivo = async function\(client, profesor_id, seccion_id, materia_id, subgrupo, periodo, estudianteId = null, anio=null\)/);
   assert.match(matricula,/const archivadosPreviosR = await client\.query/);
   assert.match(matricula,/JOIN secciones s ON s\.nombre = e\.seccion_archivo/);
   assert.match(matricula,/a\.subgrupo, periodo, estudiante\.id/);
-  assert.match(matricula,/if\(!tieneDatos\) continue/);
+  assert.match(matricula,/if\(!tieneDatos && !est\.asistencia\?\.total_lecciones\) continue/);
 });
 
 test('el retiro excluye materias sin promedio y respeta el semestre real de talleres',()=>{

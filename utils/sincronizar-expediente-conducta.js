@@ -12,21 +12,38 @@ async function calcularNotaAnualConducta(estudianteId, anio, db = pool) {
   const desdeII = cal.periodo_ii_inicio || `${anio}-07-01`;
   const hastaII = cal.periodo_ii_fin || `${anio}-12-31`;
   const r = await db.query(`
-    SELECT e.id AS estudiante_id,e.seccion_id,s.nivel,
-      COALESCE(SUM(i.puntos) FILTER(WHERE b.fecha BETWEEN $2 AND $3
-        AND (b.debido_proceso_id IS NULL OR dp.estado='resuelto'
-          OR (dp.estado IN ('pendiente_archivo','archivado') AND dp.estado_previo_archivo='resuelto'))),0) AS puntos_i,
-      COALESCE(SUM(i.puntos) FILTER(WHERE b.fecha BETWEEN $4 AND $5
-        AND (b.debido_proceso_id IS NULL OR dp.estado='resuelto'
-          OR (dp.estado IN ('pendiente_archivo','archivado') AND dp.estado_previo_archivo='resuelto'))),0) AS puntos_ii
+    SELECT e.id AS estudiante_id,s.id AS seccion_id,s.nivel,
+      COALESCE(
+        CASE WHEN al.estado='cerrado' AND NOT COALESCE(ca.resumen ? 'boletas_archivadas',false)
+          AND COUNT(b.id)=0 THEN 100-h.nota_i END,
+        SUM(i.puntos) FILTER(WHERE
+          (b.periodo_conducta='I Período' OR (b.periodo_conducta IS NULL AND b.fecha BETWEEN $2 AND $3))
+          AND (b.debido_proceso_id IS NULL OR dp.estado='resuelto'
+            OR (dp.estado IN ('pendiente_archivo','archivado') AND dp.estado_previo_archivo='resuelto'))),0) AS puntos_i,
+      COALESCE(
+        CASE WHEN al.estado='cerrado' AND NOT COALESCE(ca.resumen ? 'boletas_archivadas',false)
+          AND COUNT(b.id)=0 THEN 100-h.nota_ii END,
+        SUM(i.puntos) FILTER(WHERE
+          (b.periodo_conducta='II Período' OR (b.periodo_conducta IS NULL AND b.fecha BETWEEN $4 AND $5))
+          AND (b.debido_proceso_id IS NULL OR dp.estado='resuelto'
+            OR (dp.estado IN ('pendiente_archivo','archivado') AND dp.estado_previo_archivo='resuelto'))),0) AS puntos_ii
     FROM estudiantes e
-    JOIN secciones s ON s.id=e.seccion_id
-    LEFT JOIN boletas_conducta b ON b.estudiante_id=e.id
+    LEFT JOIN anios_lectivos al ON al.anio=$6
+    LEFT JOIN cierres_anio ca ON ca.anio_destino=$6+1 AND ca.anio_origen=$6
+    LEFT JOIN expedientes_conducta_tes ec ON ec.estudiante_id=e.id AND ec.anio=$6
+    JOIN secciones s ON s.id=COALESCE(CASE WHEN al.estado='cerrado' THEN ec.seccion_id END,e.seccion_id,ec.seccion_id)
+    LEFT JOIN boletas_conducta b ON b.estudiante_id=e.id AND EXTRACT(YEAR FROM b.fecha)::int=$6
     LEFT JOIN infracciones i ON i.id=b.infraccion_id
     LEFT JOIN debidos_procesos dp ON dp.id=b.debido_proceso_id
+    LEFT JOIN LATERAL (
+      SELECT MAX(COALESCE(conducta_nota,nota_total)) FILTER (WHERE periodo='I Período') AS nota_i,
+        MAX(COALESCE(conducta_nota,nota_total)) FILTER (WHERE periodo='II Período') AS nota_ii
+      FROM expediente_academico
+      WHERE estudiante_id=e.id AND anio=$6 AND materia_nombre='Conducta'
+    ) h ON true
     WHERE e.id=$1
-    GROUP BY e.id,e.seccion_id,s.nivel`,
-    [estudianteId,desdeI,hastaI,desdeII,hastaII]);
+    GROUP BY e.id,s.id,s.nivel,al.estado,ca.resumen,h.nota_i,h.nota_ii`,
+    [estudianteId,desdeI,hastaI,desdeII,hastaII,anio]);
   if (!r.rows.length) return null;
   const x = r.rows[0];
   const notaI = Math.max(0, 100 - Number(x.puntos_i || 0));

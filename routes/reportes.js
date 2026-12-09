@@ -543,7 +543,10 @@ router.get("/dashboard-profesor", requireAuth, async (req, res) => {
       LEFT JOIN (
         SELECT bc.estudiante_id, SUM(i.puntos) AS rebajo
         FROM boletas_conducta bc JOIN infracciones i ON i.id=bc.infraccion_id
+        LEFT JOIN debidos_procesos dp ON dp.id=bc.debido_proceso_id
         WHERE bc.fecha BETWEEN $2 AND $3
+          AND (bc.debido_proceso_id IS NULL OR dp.estado='resuelto'
+            OR (dp.estado IN ('pendiente_archivo','archivado') AND dp.estado_previo_archivo='resuelto'))
         GROUP BY bc.estudiante_id
       ) r ON r.estudiante_id=e.id
       WHERE s.id = ANY($1::int[])

@@ -1,12 +1,15 @@
-let giEstudiantes=[],giEpiActual=null,giEpiPuedeEditar=false;
+let giEstudiantes=[],giEpiActual=null;
 const giEsc=v=>htmlSeguro(v==null?'':String(v));
 async function configurarGestionEstudiantil(){
   if(['admin','auxiliar'].includes(ME?.rol)){
     ['nav-traslados-ingreso','nav-encargados-temporales'].forEach(id=>{const e=document.getElementById(id);if(e)e.style.display='';});
     const sec=document.getElementById('sec-gestion');if(sec)sec.style.display='';
   }
-  try{const a=await api('/api/epi/acceso');if(a?.acceso){document.getElementById('nav-epi').style.display='';document.getElementById('sec-gestion').style.display='';}}
-  catch(_){ }
+  try{
+    const acceso=await api('/api/epi/acceso');
+    document.getElementById('nav-epi').style.display=acceso?.acceso?'':'none';
+    if(acceso?.acceso) document.getElementById('sec-gestion').style.display='';
+  }catch(_){ }
 }
 async function giCargarEstudiantes(){
   giEstudiantes=await api('/api/gestion-estudiantil/estudiantes')||[];
@@ -49,7 +52,18 @@ async function cargarInformeConstancias(){
 }
 
 async function giIniciarEPI(){
-  try{const acc=await api('/api/epi/acceso');giEpiPuedeEditar=ME.rol==='admin'||!acc.supervisor;document.getElementById('epi-form-edicion').style.display=giEpiPuedeEditar?'':'none';if(!acc.supervisor){document.getElementById('epi-nivel').value=acc.nivel;document.getElementById('epi-nivel').disabled=true;}if(ME.rol==='admin')await giConfigEPI();await giCargarEPI();}catch(e){sa('alert-epi',e.message,'danger');}
+  try{
+    const acceso=await api('/api/epi/acceso');
+    const selector=document.getElementById('epi-nivel');
+    const lista=document.getElementById('epi-lista');
+    selector.disabled=true;
+    selector.value=acceso.nivel||'';
+    selector.style.display=acceso.miembro_activo?'':'none';
+    lista.style.display=acceso.miembro_activo||!acceso.operativo?'':'none';
+    if(acceso.configurar) await giConfigEPI();
+    if(acceso.miembro_activo) await giCargarEPI();
+    else if(!acceso.operativo) lista.textContent='Las alertas y el seguimiento estarán disponibles al activar el curso lectivo 2027.';
+  }catch(e){sa('alert-epi',e.message,'danger');}
 }
 async function giConfigEPI(){
   const [miembros,profs]=await Promise.all([api('/api/epi/miembros'),api('/api/admin/profesores')]);const map=new Map((miembros||[]).map(x=>[Number(x.nivel),x]));
@@ -60,5 +74,27 @@ async function giCargarEPI(){
   const nivel=document.getElementById('epi-nivel').value,rows=(await api(`/api/epi/alertas${nivel?'?nivel='+nivel:''}`)).alertas||[],box=document.getElementById('epi-lista');
   box.innerHTML=rows.length?`<table><thead><tr><th>Estudiante</th><th>Nivel / sección</th><th>Alerta</th><th>Docente</th><th>Seguimientos EPI</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr><td><strong>${giEsc(r.estudiante_nombre)}</strong><br><small>${giEsc(r.cedula)}</small></td><td>${r.nivel}.° · ${giEsc(r.seccion)}</td><td>${giEsc(r.materia)}<br><span class="badge warning">${giEsc(r.estado)}</span></td><td>${giEsc(r.profesor)}</td><td style="text-align:center">${r.seguimientos_epi}</td><td><button class="btn btn-primary btn-xs" onclick="giAbrirEPI(${r.id})">Ver / seguir</button></td></tr>`).join('')}</tbody></table>`:'<div class="empty">No hay alertas tempranas abiertas para este alcance.</div>';
 }
-async function giAbrirEPI(id){try{giEpiActual=id;const d=await api(`/api/epi/alertas/${id}`),a=d.alerta;document.getElementById('epi-detalle').innerHTML=`<div style="padding:10px;background:#eff6ff;border-radius:8px"><strong>${giEsc(a.estudiante_nombre)}</strong> · ${giEsc(a.seccion)}<br>${giEsc(a.materia)} · Docente: ${giEsc(a.profesor)}</div><h3>Historial EPI</h3>${d.seguimientos.length?d.seguimientos.map(s=>`<div style="border-left:3px solid #2563eb;padding:8px 10px;margin:7px 0;background:#f8fafc"><strong>${s.tipo==='recomendacion'?'Recomendación':'Seguimiento'}</strong> · ${giEsc(s.registrado_por_nombre)}<br>${giEsc(s.contenido)}<br><small>${new Date(s.created_at).toLocaleString('es-CR')}</small></div>`).join(''):'<div class="empty">Sin seguimiento EPI todavía.</div>'}`;document.getElementById('epi-contenido').value='';document.getElementById('modal-epi').classList.add('show');}catch(e){sa('alert-epi',e.message,'danger');}}
+async function giAbrirEPI(id){
+  try{
+    const d=await api(`/api/epi/alertas/${id}`),a=d.alerta;
+    giEpiActual=id;
+    const historial=d.seguimientos.map(s=>`<div style="border-left:3px solid #2563eb;padding:8px 10px;margin:7px 0;background:#f8fafc">
+      <strong>${s.tipo==='recomendacion'?'Recomendación':'Seguimiento'}</strong> · ${giEsc(s.registrado_por_nombre)}<br>
+      ${giEsc(s.contenido)}<br><small>${new Date(s.created_at).toLocaleString('es-CR')}</small></div>`).join('');
+    document.getElementById('epi-detalle').innerHTML=`
+      <div style="padding:10px;background:#eff6ff;border-radius:8px">
+        <strong>${giEsc(a.estudiante_nombre)}</strong> · ${giEsc(a.seccion)}<br>
+        ${giEsc(a.materia)} · Docente: ${giEsc(a.profesor)}<br>
+        ${fmtF(a.fecha_activacion)} · ${giEsc(a.estado.replaceAll('_',' '))}
+        ${a.riesgo_ausentismo?'<div><strong>Riesgo por ausentismo</strong></div>':''}
+        ${a.observacion_inicial?`<div style="white-space:pre-wrap;margin-top:6px">${giEsc(a.observacion_inicial)}</div>`:''}
+      </div>
+      <h3>Historial EPI</h3>${historial||'<div class="empty">Sin seguimiento EPI todavía.</div>'}`;
+    document.getElementById('epi-contenido').value='';
+    document.getElementById('epi-form-edicion').style.display=d.editable?'':'none';
+    document.getElementById('epi-guardar').style.display=d.editable?'':'none';
+    document.getElementById('alert-epi-modal').className='alert';
+    document.getElementById('modal-epi').classList.add('show');
+  }catch(e){sa('alert-epi',e.message,'danger');}
+}
 async function giGuardarSeguimientoEPI(){try{await api(`/api/epi/alertas/${giEpiActual}/seguimientos`,'POST',{tipo:document.getElementById('epi-tipo').value,contenido:document.getElementById('epi-contenido').value});await giAbrirEPI(giEpiActual);await giCargarEPI();}catch(e){sa('alert-epi-modal',e.message,'danger');}}

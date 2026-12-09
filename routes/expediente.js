@@ -4,6 +4,8 @@ const { requireAuth, requireRol, tieneRol } = require("../middleware/auth");
 const { obtenerAnioActivo } = require("../utils/lectivo");
 const { calcularPromedioEstudianteArchivado } = require("./calificaciones");
 
+const { cuposSeparadosVigentes } = require("../utils/cupos-matricula");
+
 const canManage = requireRol("admin","auxiliar");
 const canReadAcademic = requireRol("admin","auxiliar","profesor","profesor_guia","orientador");
 
@@ -92,6 +94,15 @@ router.post("/matricula", canManage, async (req, res) => {
   if (!estudiante_id || !anio) return res.status(400).json({ error: "Datos incompletos" });
   const uid = req.session.usuario.id;
 
+  if(seccion_id && cuposSeparadosVigentes(anio)){
+    const r=await pool.query(`UPDATE matricula SET num_boleta=$4,confirmado_por=$5,observaciones=$6
+      WHERE estudiante_id=$1 AND anio=$2 AND seccion_id=$3 RETURNING id`,
+      [estudiante_id,anio,seccion_id,num_boleta||"",uid,observaciones||""]);
+    if(!r.rows.length)
+      return res.status(409).json({error:"Asigná la sección desde el módulo de Matrícula para validar los cupos."});
+    return res.json({ok:true});
+  }
+
   // Obtener nombre de sección
   let secNombre = "";
   if (seccion_id) {
@@ -113,6 +124,8 @@ router.post("/matricula", canManage, async (req, res) => {
 router.post("/aplicar-matriculas", canManage, async (req, res) => {
   const { anio } = req.body;
   if (!anio) return res.status(400).json({ error: "El año es requerido" });
+  if(cuposSeparadosVigentes(anio))
+    return res.status(409).json({error:"Aplicá las matrículas desde el módulo de Matrícula."});
 
   const mats = await pool.query(
     "SELECT * FROM matricula WHERE anio=$1 AND seccion_id IS NOT NULL", [anio]
@@ -326,15 +339,18 @@ router.get("/:id/historial-academico", canReadAcademic, async (req, res) => {
 router.get("/:id/conducta-desglosada", canManage, async (req,res)=>{
   const [hist,actual,resumen]=await Promise.all([
     pool.query(`SELECT boleta_origen_id,anio,periodo,fecha::text,infraccion_tipo,puntos,
-      infraccion_descripcion,observacion,materia_nombre,responsable_nombre,registrado_por_nombre
+      infraccion_descripcion,observacion,materia_nombre,responsable_nombre,registrado_por_nombre,aplica_rebajo
       FROM expediente_conducta_detalle WHERE estudiante_id=$1 ORDER BY fecha DESC,id DESC`,[req.params.id]),
     pool.query(`SELECT b.id AS boleta_origen_id,EXTRACT(YEAR FROM b.fecha)::int AS anio,
       CASE
+        WHEN b.periodo_conducta IN ('I Período','II Período') THEN b.periodo_conducta
         WHEN al.periodo_i_inicio IS NOT NULL AND b.fecha BETWEEN al.periodo_i_inicio AND al.periodo_i_fin THEN 'I Período'
         WHEN al.periodo_ii_inicio IS NOT NULL AND b.fecha BETWEEN al.periodo_ii_inicio AND al.periodo_ii_fin THEN 'II Período'
         WHEN EXTRACT(MONTH FROM b.fecha)::int<=7 THEN 'I Período' ELSE 'II Período'
       END AS periodo,b.fecha::text,i.tipo AS infraccion_tipo,i.puntos,
       i.descripcion AS infraccion_descripcion,b.observacion,m.nombre AS materia_nombre,
+      COALESCE(b.debido_proceso_id IS NULL OR dp.estado='resuelto'
+        OR (dp.estado IN ('pendiente_archivo','archivado') AND dp.estado_previo_archivo='resuelto'),false) AS aplica_rebajo,
       NULLIF(TRIM(CONCAT_WS(' ',COALESCE(u.nombre,ap.nombre),COALESCE(u.primer_apellido,ap.primer_apellido),COALESCE(u.segundo_apellido,ap.segundo_apellido))), '') AS responsable_nombre,
       NULLIF(TRIM(CONCAT_WS(' ',reg.nombre,reg.primer_apellido,reg.segundo_apellido)), '') AS registrado_por_nombre
       FROM boletas_conducta b
@@ -345,13 +361,21 @@ router.get("/:id/conducta-desglosada", canManage, async (req,res)=>{
       LEFT JOIN usuarios ap ON ap.id=b.usuario_apoyo_id
       LEFT JOIN usuarios reg ON reg.id=b.registrado_por
       LEFT JOIN anios_lectivos al ON al.anio=EXTRACT(YEAR FROM b.fecha)::int
+      LEFT JOIN debidos_procesos dp ON dp.id=b.debido_proceso_id
       WHERE b.estudiante_id=$1 ORDER BY b.fecha DESC,b.id DESC`,[req.params.id]),
     pool.query(`SELECT anio,periodo,conducta_nota,nota_total FROM expediente_academico
       WHERE estudiante_id=$1 AND materia_nombre='Conducta' ORDER BY anio DESC,periodo`,[req.params.id])
   ]);
   const boletas=new Map();
   hist.rows.forEach(x=>boletas.set(Number(x.boleta_origen_id),x));
-  actual.rows.forEach(x=>boletas.set(Number(x.boleta_origen_id),x));
+  actual.rows.forEach(x=>{
+    const id=Number(x.boleta_origen_id);
+    const archivada=boletas.get(id);
+    boletas.set(id,{
+      ...x,materia_nombre:x.materia_nombre??archivada?.materia_nombre,
+      responsable_nombre:x.responsable_nombre??archivada?.responsable_nombre
+    });
+  });
   const historial={};
   const grupo=(anio,periodo)=>{
     if(!historial[anio]) historial[anio]={};
@@ -360,7 +384,10 @@ router.get("/:id/conducta-desglosada", canManage, async (req,res)=>{
     return historial[anio][clave];
   };
   [...boletas.values()].sort((a,b)=>String(b.fecha).localeCompare(String(a.fecha))).forEach(b=>{
-    const g=grupo(b.anio,b.periodo);g.boletas.push(b);g.total_rebajado+=Number(b.puntos||0);g.nota=Math.max(0,100-g.total_rebajado);
+    const g=grupo(b.anio,b.periodo);
+    g.boletas.push(b);
+    if(b.aplica_rebajo) g.total_rebajado+=Number(b.puntos||0);
+    g.nota=Math.max(0,100-g.total_rebajado);
   });
   resumen.rows.forEach(x=>{
     const g=grupo(x.anio,x.periodo);

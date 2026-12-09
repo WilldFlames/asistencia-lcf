@@ -42,8 +42,14 @@ test('Idioma/Tecnología es la fuente oficial y la matrícula hereda A o B', () 
 });
 
 test('ningún perfil puede superar trece estudiantes por grupo tecnológico', () => {
-  assert.match(route, /if\(sub && ocupadosSub >= MAX_SUB\)\{/);
-  assert.doesNotMatch(route, /if\(sub && ocupadosSub >= MAX_SUB && !\(forzar/);
+  assert.match(route, /if\(sub && cupo\.subgrupo>=MAX_SUB && !conservaSubgrupo\)\{/);
+  assert.doesNotMatch(route, /if\(sub && cupo\.subgrupo>=MAX_SUB[^\n]*forzar/);
   assert.match(route, /máximo obligatorio/);
   assert.match(ui, /Elección registrada en Idioma\/Tecnología/);
+});
+
+test('la matrícula de febrero conserva la procedencia para continuar en el nuevo curso', () => {
+  assert.match(route, /nivel_origen=COALESCE\(matricula\.nivel_origen,EXCLUDED\.nivel_origen\)/);
+  assert.match(route, /COALESCE\(NULLIF\(destino\.seccion_origen_nombre,''\),/);
+  assert.match(route, /m\.completada AND m\.convocatoria AND m\.convocatoria_estado='pendiente'/);
 });

@@ -2219,7 +2219,7 @@ tr:hover td{background:#f8fafc;}
         <h2 style="margin:0;flex:1" id="cond-titulo"></h2>
         <label style="font-size:13px;color:var(--muted);">Período:</label>
         <select id="cond-periodo" onchange="cargarBoletasLista()" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;">
-          <option value="anual">Anual (todo el año)</option>
+          <option value="anual">Resumen anual</option>
           <option value="I Período">I Período</option>
           <option value="II Período">II Período</option>
         </select>
@@ -2268,7 +2268,8 @@ tr:hover td{background:#f8fafc;}
           </div>
           <div class="fg">
             <label>Fecha *</label>
-            <input type="date" id="cond-fecha"/>
+            <input type="date" id="cond-fecha" aria-describedby="cond-fecha-periodo" onchange="mostrarPeriodoBoleta()"/>
+            <small id="cond-fecha-periodo" aria-live="polite"></small>
           </div>
           <div class="fg" style="grid-column:1/-1">
             <label>Observación adicional</label>
@@ -3667,8 +3668,8 @@ tr:hover td{background:#f8fafc;}
           </div>
           <div class="fg" style="grid-column:1/-1;">
             <label style="cursor:pointer;display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border:1px solid #60a5fa;border-radius:8px;background:#eff6ff;color:#1e3a8a;">
-              <input type="checkbox" id="mat-repitente" style="width:18px;height:18px;margin-top:1px;flex:0 0 auto;"/>
-              <span><strong>Estudiante repitente</strong><br/><small style="font-weight:normal;line-height:1.35;">Se contabiliza dentro del cupo de 26. El sistema permite como máximo 6 repitentes por sección.</small></span>
+              <input type="checkbox" id="mat-repitente" onchange="matActualizarDestino()" style="width:18px;height:18px;margin-top:1px;flex:0 0 auto;"/>
+              <span><strong>Estudiante repitente</strong><br/><small style="font-weight:normal;line-height:1.35;">Se contabiliza en el cupo de repitentes. El sistema permite como máximo 6 repitentes por sección.</small></span>
             </label>
           </div>
         </div>
@@ -3899,10 +3900,10 @@ tr:hover td{background:#f8fafc;}
 </div></div>
 
 <div class="page" id="page-epi"><div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">🧠 EPI — desde 2027</h2><p style="margin:4px 0;color:var(--muted)">Acceso exclusivo del integrante asignado a cada nivel; recomendaciones y seguimiento sobre alertas tempranas abiertas.</p></div><select id="epi-nivel" onchange="giCargarEPI()"><option value="">Todos los niveles</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option></select></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">🧠 EPI — desde 2027</h2><p style="margin:4px 0;color:var(--muted)">Cada integrante registra recomendaciones y seguimientos en las alertas abiertas del nivel que tiene asignado.</p></div><select id="epi-nivel" onchange="giCargarEPI()"><option value="">Todos los niveles</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option></select></div>
   <div id="alert-epi" class="alert"></div><div id="epi-config" style="display:none;margin:14px 0;padding:12px;background:#f8fafc;border:1px solid var(--border);border-radius:8px"></div><div id="epi-lista" class="table-wrap"><div class="empty">Cargando…</div></div>
 </div></div>
-<div class="modal-overlay" id="modal-epi"><div class="modal" style="max-width:760px;max-height:90vh;overflow:auto"><div class="modal-title">🧠 Seguimiento EPI</div><div id="epi-detalle"></div><div id="epi-form-edicion"><div class="form-grid" style="margin-top:12px"><div class="fg"><label>Tipo</label><select id="epi-tipo"><option value="recomendacion">Recomendación</option><option value="seguimiento">Seguimiento</option></select></div><div class="fg full"><label>Contenido</label><textarea id="epi-contenido" rows="4"></textarea></div></div><div id="alert-epi-modal" class="alert"></div><div class="modal-actions"><button class="btn btn-outline" onclick="cerrarModal('modal-epi')">Cerrar</button><button class="btn btn-primary" onclick="giGuardarSeguimientoEPI()">Guardar seguimiento</button></div></div></div></div>
+<div class="modal-overlay" id="modal-epi"><div class="modal" style="max-width:760px;max-height:90vh;overflow:auto"><div class="modal-title">🧠 Seguimiento EPI</div><div id="epi-detalle"></div><div id="epi-form-edicion"><div class="form-grid" style="margin-top:12px"><div class="fg"><label>Tipo</label><select id="epi-tipo"><option value="recomendacion">Recomendación</option><option value="seguimiento">Seguimiento</option></select></div><div class="fg full"><label>Contenido</label><textarea id="epi-contenido" rows="4"></textarea></div></div></div><div id="alert-epi-modal" class="alert"></div><div class="modal-actions"><button class="btn btn-outline" onclick="cerrarModal('modal-epi')">Cerrar</button><button id="epi-guardar" class="btn btn-primary" onclick="giGuardarSeguimientoEPI()">Guardar seguimiento</button></div></div></div>
 
 <!-- CUMPLIMIENTO -->
 <div class="page" id="page-cumplimiento">
@@ -6397,17 +6398,7 @@ function goTo(page){
   if(page==="usuarios")    cargarUsuarios();
   if(page==="asignaciones"){cargarMateriasList();cargarAsignaciones();cargarSeccionesAdmin();}
   if(page==="estudiantes") {
-    cargarEstudiantes();
-    poblarSel("filtro-seccion-est",false,"Todas las secciones");
-    // Orientadores: auto-filter to their section
-    if(tieneAlgunRol("orientador") && !tieneAlgunRol("admin","auxiliar")){
-      api("/api/reportes/mis-secciones").then(secs=>{
-        if(secs&&secs.length){
-          document.getElementById("filtro-seccion-est").value=secs[0].id;
-          cargarEstudiantes();
-        }
-      });
-    }
+    cargarFiltroSeccionesEstudiantes().then(cargarEstudiantes);
     // Mostrar botón Nuevo solo para admin/auxiliar
     const btnNuevo=document.getElementById("btn-nuevo-est");
     if(btnNuevo) btnNuevo.style.display=tieneAlgunRol("admin","auxiliar")?"":"none";
@@ -8384,6 +8375,24 @@ async function guardarEdicionAsig(){
 // ════════════════════════════════════
 //  ESTUDIANTES
 // ════════════════════════════════════
+async function cargarFiltroSeccionesEstudiantes(){
+  const filtro=document.getElementById("filtro-seccion-est");
+  const anterior=filtro.value;
+  try{
+    const secciones=await api("/api/admin/secciones");
+    if(secciones) allSecciones=secciones;
+  }catch(e){console.error("Secciones de Estudiantes:",e);}
+  poblarSel(filtro.id,false,"Todas las secciones");
+  if(allSecciones.some(s=>String(s.id)===anterior)){
+    filtro.value=anterior;
+  }else if(tieneAlgunRol("orientador") && !tieneAlgunRol("admin","auxiliar")){
+    try{
+      const propias=await api("/api/reportes/mis-secciones");
+      if(propias?.length) filtro.value=String(propias[0].id);
+    }catch(e){console.error("Secciones de Orientación:",e);}
+  }
+}
+
 async function cargarEstudiantes(){
   const sid=document.getElementById("filtro-seccion-est")?.value||"";
   const q=document.getElementById("buscar-est")?.value||"";
@@ -10418,6 +10427,7 @@ async function verConductaEstudiante(){
   const nombre = sel.options[sel.selectedIndex].text;
   document.getElementById("cond-titulo").textContent = `Conducta — ${nombre}`;
   document.getElementById("cond-fecha").value = fechaHoyCR();
+  mostrarPeriodoBoleta();
   // Cargar opciones para "Asignar a": asignaciones materia+profe + personal de apoyo.
   // El value de las asignaciones se prefija con "a:" y el de apoyo con "u:" para
   // diferenciarlos al guardar.
@@ -10469,6 +10479,22 @@ function filtrarInfracciones(){
     filtrado.map(i=>`<option value="${i.id}">[${tipLabel[i.tipo]}] ${i.descripcion}</option>`).join("");
 }
 
+function mostrarPeriodoBoleta(){
+  const fecha=document.getElementById("cond-fecha").value;
+  const aviso=document.getElementById("cond-fecha-periodo");
+  aviso.textContent="";
+  if(!fecha || Number(fecha.slice(0,4))<2027) return;
+  const cal=CALENDARIO_LECTIVO;
+  if(!cal || Number(fecha.slice(0,4))!==ANIO_LECTIVO_ACTIVO ||
+    !cal.periodo_i_inicio || !cal.periodo_i_fin || !cal.periodo_ii_inicio || !cal.periodo_ii_fin) return;
+  if(fecha>=cal.periodo_i_inicio && fecha<=cal.periodo_i_fin)
+    aviso.textContent="Se registrará en el I Período.";
+  else if(fecha>=cal.periodo_ii_inicio && fecha<=cal.periodo_ii_fin)
+    aviso.textContent="Se registrará en el II Período.";
+  else
+    aviso.textContent="Elegí una fecha dentro del I o II Período oficial.";
+}
+
 async function registrarBoleta(){
   const infId   = document.getElementById("cond-infraccion").value;
   const rawSel  = document.getElementById("cond-asignacion").value;
@@ -10486,7 +10512,7 @@ async function registrarBoleta(){
   }
 
   try{
-    await api("/api/conducta","POST",{
+    const boleta=await api("/api/conducta","POST",{
       estudiante_id: +condEstudianteActual,
       infraccion_id: +infId,
       asignacion_id,
@@ -10494,7 +10520,8 @@ async function registrarBoleta(){
       fecha, observacion: obs
     });
     document.getElementById("cond-obs").value = "";
-    sa("alert-cond","✅ Boleta registrada.","success");
+    if(boleta.periodo) document.getElementById("cond-periodo").value=boleta.periodo;
+    sa("alert-cond",boleta.periodo?`✅ Boleta registrada en el ${boleta.periodo}.`:"✅ Boleta registrada.","success");
     await cargarBoletasLista();
   }catch(e){ sa("alert-cond",e.message,"danger"); }
 }
@@ -11148,6 +11175,7 @@ async function exportarEstudiantesExcel(){
 // ════════════════════════════════════
 let formatosListaAsignaciones=[];
 async function abrirFormatosListaEstudiantes(){
+  await cargarFiltroSeccionesEstudiantes();
   const modal=document.getElementById('modal-formato-lista-estudiantes');
   const tipo=document.getElementById('fle-tipo');
   tipo.value='general';
@@ -11776,6 +11804,22 @@ function colorDisponibles(disp, max){
   return {bg:'#dcfce7', bd:'#22c55e', txt:'#166534'};
 }
 
+function detalleCuposPorTipo(c){
+  return c.cupos_separados
+    ? `Nuevos o promovidos: ${c.no_repitentes}/${c.max_no_repitentes} · Repitentes: ${c.repitentes}/${c.max_repitentes}`
+    : `Repitentes: ${c.repitentes}/${c.max_repitentes}`;
+}
+
+function cupoMatriculaPorTipo(c,repitente,mismaSeccion=false,repitenteRegistrado=false){
+  const libres=Math.max(0,Number(c.max)-Number(c.ocupados)+(mismaSeccion?1:0));
+  if(!c.cupos_separados) return libres;
+  const mismaCategoria=mismaSeccion&&repitente===repitenteRegistrado;
+  if(mismaCategoria) return Math.max(1,libres);
+  const maximo=repitente?c.max_repitentes:c.max_no_repitentes;
+  const usados=repitente?c.repitentes:c.no_repitentes;
+  return Math.min(libres,Math.max(0,maximo-usados));
+}
+
 function renderCuposWidget(){
   const cont = document.getElementById("cupos-grid");
   const anioLbl = document.getElementById("cupos-anio");
@@ -11799,6 +11843,7 @@ function renderCuposWidget(){
       return `<div style="border:1.5px solid ${total.bd};border-radius:8px;padding:8px 10px;background:${total.bg};">
         <div style="font-weight:bold;font-size:13.5px;color:${total.txt};">${c.nombre}${frances}</div>
         <div style="font-size:11px;color:${total.txt};margin-top:2px;">${c.ocupados}/${c.max} · <strong>${c.disponibles} campo${c.disponibles===1?'':'s'}</strong></div>
+        <div style="font-size:10.5px;margin-top:3px;">${detalleCuposPorTipo(c)}</div>
         <div style="display:flex;gap:4px;margin-top:5px;">
           <div style="flex:1;background:${a.bg};border:1px solid ${a.bd};border-radius:4px;padding:2px 4px;font-size:10.5px;color:${a.txt};text-align:center;">
             <strong>A</strong> ${c.ocupados_a}/${c.max_subgrupo}<br/><span style="font-size:10px;">${c.disponibles_a} libres</span>
@@ -11813,6 +11858,7 @@ function renderCuposWidget(){
       <div style="font-weight:bold;font-size:13.5px;color:${total.txt};">${c.nombre}${frances}</div>
       <div style="font-size:12px;color:${total.txt};margin-top:2px;">${c.ocupados}/${c.max}</div>
       <div style="font-size:11.5px;font-weight:bold;color:${total.txt};margin-top:2px;">${c.disponibles} campo${c.disponibles===1?'':'s'} libre${c.disponibles===1?'':'s'}</div>
+      <div style="font-size:10.5px;margin-top:3px;">${detalleCuposPorTipo(c)}</div>
     </div>`;
   }).join("");
 }
@@ -12038,10 +12084,9 @@ async function matAplicarAnio(){
     `   (auxiliares y admin los ven en Expediente → 📚 Historial Académico)\n\n` +
     `🗑️ Se BORRAN del sistema (para ahorrar espacio):\n` +
     `   • Sesiones de asistencia diarias\n` +
-    `   • Evaluaciones, exámenes y notas del ${anioAnt}\n` +
-    `   • Boletas de conducta\n` +
+    `   • Registros operativos de calificación simplificada tras guardar su resumen\n` +
     `   • Asignaciones viejas de profes (los usuarios se mantienen)\n` +
-    `   • Horario del ${anioAnt} (el horario ${matAnio} que hayas preparado queda intacto)\n\n` +
+    `   • Horario del ${anioAnt} (el horario ${matAnio} que hayas preparado queda intacto)\n\nLas evaluaciones, notas detalladas y boletas de conducta se conservan por curso.\n\n` +
     `📋 Cambios:\n` +
     `   • ${conSec} estudiantes pasan a su sección nueva (con idioma, tecnología y subgrupo)\n` +
     `   • ${revision.sin_matricula} estudiantes activos SIN matrícula ${matAnio} pasan a la lista Pendientes de matrícula, sin sección\n` +
@@ -12058,14 +12103,17 @@ async function matAplicarAnio(){
     sa("alert-mat",
       `✅ Cierre completado. Año ${matAnio} listo para arrancar.\n` +
       `📚 ${r.resumenes_archivados} resúmenes académicos archivados (${r.resumenes_saltados} saltados)\n` +
-      `🎓 ${r.aplicados} estudiantes en sección nueva · ${r.sin_seccion} pendientes de matrícula\n` +
+      `🎓 ${r.aplicados} estudiantes en sección nueva · ${r.sin_seccion} pendientes de matrícula · ${r.convocatoria_pendiente||0} en convocatoria\n` +
       `🧩 ${r.adecuaciones_enviadas||0} solicitudes de adecuación enviadas al Comité de Apoyo\n` +
-      `🗑️ ${r.asignaciones_borradas} asignaciones, ${r.boletas_borradas} boletas, ${r.horarios_borrados||0} celdas de horario borradas\n` +
+      `🧭 ${r.boletas_archivadas||0} boletas de conducta archivadas\n` +
+      `🗑️ ${r.asignaciones_borradas} asignaciones y ${r.horarios_borrados||0} celdas de horario retiradas\n` +
       `👤 ${r.guias_aplicadas||0} guías y ${r.orientadores_aplicados||0} orientadores activados\n\n` +
       `El ${matAnio} quedó como año lectivo activo.`,
       "success");
     ANIO_LECTIVO_ACTIVO = matAnio;
     try{ const vig=await api('/api/config-anio/vigente'); CALENDARIO_LECTIVO=vig.calendario||CALENDARIO_LECTIVO; }catch{}
+    try{ await cargarCatalogos(); }catch(e){console.error("Catálogos del nuevo curso:",e);}
+    await configurarGestionEstudiantil();
     document.getElementById('mat-anio').innerHTML='';
     await iniciarMatricula(true);
   }catch(e){ sa("alert-mat", e.message, "danger"); }
@@ -12255,6 +12303,11 @@ async function matRefrescarEstudiante(estudianteId,{eliminado=false}={}){
   renderResumenNiveles();
 }
 
+function matAvisoDocentes(respuesta){
+  const avisos=Number(respuesta?.avisos_docentes||0);
+  return avisos===1 ? " Se avisó a 1 docente." : avisos>1 ? ` Se avisó a ${avisos} docentes.` : "";
+}
+
 function matEstadoHTML(e){
   if(e.matricula_estado === 'pendiente_matricula'){
     return `<span class="badge" style="background:#fef3c7;color:#92400e;">⏳ Pendiente de matrícula ${matAnio}</span>`+
@@ -12281,15 +12334,22 @@ function asignarCuposInfo(){
   const info = document.getElementById("asignar-cupos-info");
   if(!sel || !info) return;
   const porId=new Map(matCupos.map(c=>[String(c.seccion_id),c]));
+  const est=matData.find(e=>Number(e.id)===Number(document.getElementById("asignar-sec-est-id").value));
+  const destino=Number(document.getElementById("asignar-sec-nivel").value);
   for(const opt of sel.options){
     const cupo=porId.get(opt.value);
     if(!cupo)continue;
-    const usados=Math.max(0,cupo.ocupados-(opt.dataset.yaAhi==="1"?1:0));
-    const libres=Math.max(0,cupo.max-usados);
+    const mismaSeccion=opt.dataset.yaAhi==="1";
+    const origen=Number(est?.nivel_origen)||(matAnio>matAnioActual()?parseInt(est?.seccion_nombre,10):0);
+    const repitente=mismaSeccion||!cupo.cupos_separados||!origen?!!est?.repitente:destino===origen;
+    const libres=cupoMatriculaPorTipo(cupo,repitente,mismaSeccion,!!est?.repitente);
     opt.dataset.llena=libres===0?"1":"0";
-    opt.disabled=libres===0&&ME.rol!=="admin"&&opt.value!==sel.value;
-    opt.textContent=`${cupo.nombre}${cupo.idioma_matricula==="Francés"?" · Francés":""} — ${usados}/${cupo.max} · ${libres} libres${opt.dataset.restrTexto||""}`;
+    opt.dataset.cuposSeparados=cupo.cupos_separados?"1":"0";
+    opt.disabled=libres===0&&(cupo.cupos_separados||ME.rol!=="admin");
+    const tipo=cupo.cupos_separados?(repitente?" para repitentes":" para nuevos o promovidos"):"";
+    opt.textContent=`${cupo.nombre}${cupo.idioma_matricula==="Francés"?" · Francés":""} · ${libres} libres${tipo}${opt.dataset.restrTexto||""}`;
   }
+  if(sel.selectedOptions[0]?.disabled) sel.value="";
   const sid = sel.value;
   if(!sid){ info.style.display = "none"; return; }
   const c = (matCupos||[]).find(x => String(x.seccion_id) === String(sid));
@@ -12309,7 +12369,7 @@ function asignarCuposInfo(){
       : `<div style="font-size:11px;margin-top:3px;color:#dc2626;">⚠️ Esta sección no tiene tecnología B configurada. Configurala en Configurar Año.</div>`;
     info.innerHTML = `
       <div style="font-weight:bold;margin-bottom:4px;">Cupos ${c.nombre}: <span style="font-weight:normal;">${c.ocupados}/${c.max} · ${c.disponibles} campo${c.disponibles===1?'':'s'} libre${c.disponibles===1?'':'s'}</span></div>
-      <div style="font-size:11px;margin-top:3px;">🔁 <strong>Repitentes:</strong> ${Number(c.repitentes)||0}/${c.max_repitentes} · ${c.repitentes_disponibles} espacio${c.repitentes_disponibles===1?'':'s'} disponible${c.repitentes_disponibles===1?'':'s'}</div>
+      <div style="font-size:11px;margin-top:3px;">${detalleCuposPorTipo(c)}</div>
       ${tecInfo}
       <div style="display:flex;gap:6px;margin-top:6px;">
         <div style="flex:1;background:${a.bg};border:1px solid ${a.bd};color:${a.txt};padding:4px 6px;border-radius:5px;text-align:center;">
@@ -12323,7 +12383,7 @@ function asignarCuposInfo(){
     info.style.background = total.bg;
     info.style.border = `1px solid ${total.bd}`;
     info.style.color = total.txt;
-    info.innerHTML = `<strong>Cupos ${c.nombre}:</strong> ${c.ocupados}/${c.max} · <strong>${c.disponibles} campo${c.disponibles===1?'':'s'} libre${c.disponibles===1?'':'s'}</strong><br><span style="font-size:11px">🔁 Repitentes: ${Number(c.repitentes)||0}/${c.max_repitentes} · ${c.repitentes_disponibles} disponible${c.repitentes_disponibles===1?'':'s'}</span>`;
+    info.innerHTML = `<strong>Cupos ${c.nombre}:</strong> ${c.ocupados}/${c.max} · <strong>${c.disponibles} campo${c.disponibles===1?'':'s'} libre${c.disponibles===1?'':'s'}</strong><br><span style="font-size:11px">${detalleCuposPorTipo(c)}</span>`;
   }
 }
 
@@ -12467,7 +12527,10 @@ function matSeccionCelda(e){
     return '<span class="badge" style="background:#ffedd5;color:#9a3412;">Sin sección · espera convocatoria</span>';
   }
   const esc = nombrePersona(e).replace(/'/g,"\\'");
-  const btnAsignar = `<button class="btn btn-outline btn-xs" onclick="abrirAsignarSeccion(${e.id},'${esc}',${e.nivel_matricula||0})">📚 Asignar</button>`;
+  const nivelOrigen=Number(e.nivel_origen)||parseInt(e.seccion_origen_nombre,10);
+  const nivelAsignar=e.matricula_estado==="pendiente_matricula" && nivelOrigen
+    ? (Number(e.nivel_solicitado)||Math.min(11,nivelOrigen+(e.repitente?0:1))) : e.nivel_matricula;
+  const btnAsignar = `<button class="btn btn-outline btn-xs" onclick="abrirAsignarSeccion(${e.id},'${esc}',${nivelAsignar||0})">📚 Asignar</button>`;
   const btnEditar  = `<button class="btn btn-outline btn-xs" onclick="abrirAsignarSeccion(${e.id},'${esc}',${e.nivel_matricula||0})" title="Cambiar sección">✏️</button>`;
   const btnCarta = `<button class="btn btn-outline btn-xs" onclick="imprimirCartaHorarioMatricula(${e.id},${matAnio})" title="Imprimir carta de bienvenida y horario">✉️ Carta y horario</button>`;
   if(esFuturo){
@@ -12501,7 +12564,10 @@ async function confirmarAsignarSeccion(){
   let forzar = false;
   const opt = sel.options[sel.selectedIndex];
   if(opt && opt.dataset.llena === "1"){
-    if(ME.rol !== "admin"){ sa("alert-asignar-sec","La sección está llena (26/26).","danger"); return; }
+    if(ME.rol !== "admin" || opt.dataset.cuposSeparados==="1"){
+      sa("alert-asignar-sec","La sección alcanzó el cupo para este tipo de matrícula.","danger");
+      return;
+    }
     if(!confirm("⚠️ La sección está LLENA (26/26). ¿Forzar la matrícula por encima del cupo?")) return;
     forzar = true;
   }
@@ -12518,7 +12584,7 @@ async function confirmarAsignarSeccion(){
     }
     cerrarModal("modal-asignar-seccion");
     sa("alert-mat", r.aplicado_directo
-      ? `✅ Sección ${r.seccion_nombre} asignada (año en curso).`
+      ? `✅ Sección ${r.seccion_nombre} asignada.${matAvisoDocentes(r)}`
       : `✅ Sección ${r.seccion_nombre} reservada para el ${matAnio}. Se aplica al arrancar el año.`, "success");
     await matRefrescarEstudiante(id);
     if(confirm(`La sección ${r.seccion_nombre} quedó asignada.\n\n¿Deseás generar ahora la carta de bienvenida con el horario?`)){
@@ -12600,9 +12666,12 @@ function convResultadoCambio(){
     .filter(c=>Number(c.nivel)===nivelDestino && matSeccionCompatible(c,nivelDestino,idioma,tecnologia))
     .sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre)))
     .map(c=>{
-      const llena = Number(c.ocupados||0) >= Number(c.max||26);
-      const disabled = llena && ME.rol !== 'admin' ? 'disabled' : '';
-      return `<option value="${c.seccion_id}" data-llena="${llena?1:0}" ${disabled}>${htmlSeguro(c.nombre)} — ${c.ocupados||0}/${c.max||26}${llena?' · LLENA':` · ${c.disponibles} campos`}</option>`;
+      const repitente=resultado==='reprobado'||!!est.repitente;
+      const libres=cupoMatriculaPorTipo(c,repitente);
+      const llena=libres===0;
+      const disabled=llena&&(c.cupos_separados||ME.rol!=='admin')?'disabled':'';
+      const tipo=c.cupos_separados?(repitente?" para repitentes":" para nuevos o promovidos"):"";
+      return `<option value="${c.seccion_id}" data-llena="${llena?1:0}" data-cupos-separados="${c.cupos_separados?1:0}" ${disabled}>${htmlSeguro(c.nombre)} · ${libres} libres${tipo}</option>`;
     });
   const selector=document.getElementById("conv-seccion");
   selector.innerHTML = opciones.length
@@ -12623,7 +12692,10 @@ async function confirmarResolverConvocatoria(){
   let forzar=false;
   const opt=sel.options[sel.selectedIndex];
   if(opt?.dataset.llena==='1'){
-    if(ME.rol!=='admin'){ sa("alert-conv","La sección está llena (26/26).","danger"); return; }
+    if(ME.rol!=='admin'||opt.dataset.cuposSeparados==="1"){
+      sa("alert-conv","La sección alcanzó el cupo para este tipo de matrícula.","danger");
+      return;
+    }
     if(!confirm("⚠️ La sección seleccionada está llena. ¿Deseás forzar la asignación por encima del cupo?")) return;
     forzar=true;
   }
@@ -12632,7 +12704,7 @@ async function confirmarResolverConvocatoria(){
       anio:matAnio, resultado, seccion_id:seccionId, forzar
     });
     cerrarModal("modal-resolver-convocatoria");
-    sa("alert-mat",`✅ Convocatoria marcada como ${resultado}. Se asignó la sección ${r.seccion_nombre}.`,"success");
+    sa("alert-mat",`✅ Convocatoria marcada como ${resultado}. Se asignó la sección ${r.seccion_nombre}.${matAvisoDocentes(r)}`,"success");
     await matRefrescarEstudiante(id);
     if(confirm(`La convocatoria quedó resuelta y el estudiante fue asignado a ${r.seccion_nombre}.\n\n¿Deseás generar ahora la carta de bienvenida con el horario?`)){
       await imprimirCartaHorarioMatricula(id,matAnio);
@@ -21464,7 +21536,7 @@ async function verDetalleArchivado(id){
         const p=h[k],boletas=p.boletas||[];
         conductaHtml+=`<div style="border:1px solid #fecaca;border-radius:7px;padding:8px 10px;margin-bottom:8px;background:#fffafa;"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;"><strong>${k} Período</strong><span><strong>Nota:</strong> ${Number(p.nota).toFixed(0)} · <strong>Rebajo:</strong> ${Number(p.total_rebajado||0)} pts</span></div>`;
         if(p.solo_resumen&&!boletas.length)conductaHtml+='<div style="font-size:11.5px;color:var(--muted);">Este año anterior conserva la nota resumen; las boletas detalladas no existían todavía en el archivo histórico.</div>';
-        conductaHtml+=boletas.map(b=>`<div style="border-top:1px dashed #fecaca;padding:7px 0;font-size:12px;"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>${htmlSeguro((b.infraccion_tipo||'Falta').replaceAll('_',' '))} · -${Number(b.puntos||0)} pts</strong><span style="color:var(--muted);">${fmtF(b.fecha)}</span></div><div style="margin-top:3px;">${htmlSeguro(b.infraccion_descripcion||'—')}</div>${b.observacion?`<div style="color:var(--muted);font-style:italic;margin-top:2px;">📝 ${htmlSeguro(b.observacion)}</div>`:''}${b.materia_nombre||b.responsable_nombre?`<div style="color:#475569;margin-top:2px;">${b.materia_nombre?'📚 '+htmlSeguro(b.materia_nombre):''}${b.responsable_nombre?' · '+htmlSeguro(b.responsable_nombre):''}</div>`:''}${b.registrado_por_nombre?`<div style="color:var(--muted);font-size:11px;margin-top:2px;">Registrado por: ${htmlSeguro(b.registrado_por_nombre)}</div>`:''}</div>`).join('');
+        conductaHtml+=boletas.map(b=>`<div style="border-top:1px dashed #fecaca;padding:7px 0;font-size:12px;"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>${htmlSeguro((b.infraccion_tipo||'Falta').replaceAll('_',' '))} · ${b.aplica_rebajo===false?'Sin rebajo':`-${Number(b.puntos||0)} pts`}</strong><span style="color:var(--muted);">${fmtF(b.fecha)}</span></div><div style="margin-top:3px;">${htmlSeguro(b.infraccion_descripcion||'—')}</div>${b.observacion?`<div style="color:var(--muted);font-style:italic;margin-top:2px;">📝 ${htmlSeguro(b.observacion)}</div>`:''}${b.materia_nombre||b.responsable_nombre?`<div style="color:#475569;margin-top:2px;">${b.materia_nombre?'📚 '+htmlSeguro(b.materia_nombre):''}${b.responsable_nombre?' · '+htmlSeguro(b.responsable_nombre):''}</div>`:''}${b.registrado_por_nombre?`<div style="color:var(--muted);font-size:11px;margin-top:2px;">Registrado por: ${htmlSeguro(b.registrado_por_nombre)}</div>`:''}</div>`).join('');
         conductaHtml+='</div>';
       });
       conductaHtml+='</div>';
@@ -21749,16 +21821,19 @@ function matConfigurarNiveles(ficha){
   }
   const check=document.getElementById("mat-convocatoria");
   check.disabled=false;
-  const actual=Number(ficha?.nivel_actual)|| (ficha?.archivado?parseInt(ficha.seccion_archivo,10):0);
+  const pendiente=matAnio===matAnioActual() && ficha?.matricula_estado_anual==="pendiente_matricula";
+  const nivelOrigen=Number(ficha?.nivel_origen)||parseInt(ficha?.seccion_origen_nombre,10);
+  const actual=Number(ficha?.nivel_actual)||
+    (pendiente&&nivelOrigen)||(ficha?.archivado?parseInt(ficha.seccion_archivo,10):0);
   const regular=ficha?.fuente==='estudiante' && actual>=7 && actual<=11;
   const niveles=regular
-    ? (matAnio>matAnioActual() && actual<11?[actual,actual+1]:[actual])
+    ? ((matAnio>matAnioActual() || pendiente) && actual<11?[actual,actual+1]:[actual])
     : ficha?.fuente==='prematricula'?[7]:[7,8,9,10,11];
   const sel=document.getElementById('mat-nivel');
   document.getElementById('mat-nivel-label').textContent=`Nivel a cursar ${matAnio} *`;
   sel.innerHTML='<option value="">—</option>'+niveles.map(n=>`<option value="${n}">${NIVELES_MAT[n]}</option>`).join('');
   const guardado=Number(borrador?.nivel||ficha?.nivel_solicitado||ficha?.nivel_matricula);
-  sel.value=(borrador||ficha?.matricula_seccion_id) && niveles.includes(guardado)?guardado
+  sel.value=(borrador||ficha?.matricula_seccion_id||pendiente&&ficha?.nivel_solicitado) && niveles.includes(guardado)?guardado
     : ficha?.repitente && niveles.includes(actual)?actual
     : ficha?.fuente==='prematricula'?7:regular?(ficha?.archivado?actual:niveles.at(-1)):matEsperaIdiomaTec(ficha)?10:niveles.includes(guardado)?guardado:'';
   document.getElementById('mat-destino').innerHTML='';
@@ -21771,9 +21846,13 @@ function matActualizarDestino(cambioNivel=false,seccionInicial){
   const nivel=Number(document.getElementById('mat-nivel').value);
   const sel=document.getElementById('mat-destino');
   const pendiente=document.getElementById('mat-convocatoria').checked;
-  const actual=Number(matFichaDestino?.nivel_actual);
-  if(cambioNivel && matAnio>matAnioActual() && actual)
-    document.getElementById('mat-repitente').checked=nivel===actual;
+  const repitente=document.getElementById('mat-repitente');
+  const origen=Number(matFichaDestino?.nivel_origen)||(matAnio>matAnioActual()?Number(matFichaDestino?.nivel_actual):0);
+  const aplicaSeparacion=matCupos.some(c=>c.cupos_separados);
+  const yaMatriculado=Number(matFichaDestino?.matricula_seccion_id)>0;
+  repitente.disabled=aplicaSeparacion && !yaMatriculado && !matFichaDestino?.archivado && origen>=7 && origen<=11;
+  if(repitente.disabled || (cambioNivel && matAnio>matAnioActual() && origen))
+    repitente.checked=nivel===origen;
   document.getElementById('mat-destino-wrap').style.display=nivel&&!pendiente?'':'none';
   const idioma=document.getElementById('mat-destino-idioma');
   const tecnologia=document.getElementById('mat-destino-tec');
@@ -21788,11 +21867,15 @@ function matActualizarDestino(cambioNivel=false,seccionInicial){
   const anterior=String(seccionInicial||sel.value||'');
   const secciones=pendiente?[]:matCupos.filter(c=>Number(c.nivel)===nivel &&
     matSeccionCompatible(c,nivel,idioma.value,tecnologia.value));
-  sel.innerHTML='<option value="">— Elegir sección —</option>'+secciones.map(c=>
-    `<option value="${c.seccion_id}">${htmlSeguro(c.nombre)} · ${c.disponibles} libres${c.idioma_matricula==='Francés'?' · Francés':''}</option>`).join('');
-  const preseleccion=secciones.find(c=>String(c.seccion_id)===anterior)
-    || (nivel===11?secciones.find(c=>c.nombre===matFichaDestino?.seccion_heredada):null);
-  if(preseleccion)sel.value=String(preseleccion.seccion_id);
+  sel.innerHTML='<option value="">— Elegir sección —</option>'+secciones.map(c=>{
+    const mismaSeccion=Number(c.seccion_id)===Number(matFichaDestino?.matricula_seccion_id);
+    const libres=cupoMatriculaPorTipo(c,repitente.checked,mismaSeccion,!!matFichaDestino?.repitente);
+    return `<option value="${c.seccion_id}" ${c.cupos_separados&&libres===0?'disabled':''}>${htmlSeguro(c.nombre)} · ${libres} libres${c.idioma_matricula==='Francés'?' · Francés':''}</option>`;
+  }).join('');
+  const opciones=[...sel.options].filter(o=>o.value&&!o.disabled);
+  const preseleccion=opciones.find(o=>o.value===anterior)
+    || (nivel===11?opciones.find(o=>secciones.some(c=>String(c.seccion_id)===o.value&&c.nombre===matFichaDestino?.seccion_heredada)):null);
+  if(preseleccion)sel.value=preseleccion.value;
   matMostrarDestino();
 }
 
@@ -21814,9 +21897,11 @@ function matMostrarDestino(){
     return;
   }
   aviso.textContent=c
-    ? `${c.disponibles} campos libres · ${c.repitentes_disponibles} para repitentes${nivel>=10||matAnio>=2027?` · A: ${c.disponibles_a} libres · B: ${c.disponibles_b} libres`:''}${nivel<10&&matAnio>=2027?' · Grupo de talleres asignado automáticamente':''}`
+    ? `${detalleCuposPorTipo(c)}${nivel>=10||matAnio>=2027?` · A: ${c.disponibles_a} libres · B: ${c.disponibles_b} libres`:''}${nivel<10&&matAnio>=2027?' · Grupo de talleres asignado automáticamente':''}`
     : nivel>=10&&!document.getElementById('mat-convocatoria').checked&&sel.options.length===1
-      ?"No hay secciones activas para esta combinación de idioma y tecnología.":"";
+      ?"No hay secciones activas para esta combinación de idioma y tecnología."
+      :sel.options.length>1&&[...sel.options].slice(1).every(o=>o.disabled)
+        ?"Las secciones disponibles alcanzaron el cupo para este tipo de matrícula.":"";
 }
 let matPasoHabilitado = 1;
 
@@ -22767,7 +22852,7 @@ async function finalizarMatricula(){
     }[cierre.familias_lcf];
     const mensaje=cierre.convocatoria
       ? "📝 Matrícula guardada en espera por convocatoria. El estudiante queda sin sección hasta resolverla en febrero."
-      : "✅ Matrícula finalizada y guardada exitosamente.";
+      : `✅ Matrícula finalizada.${matAvisoDocentes(cierre)}`;
     const avisoFamilias=["bloqueado","sin_principal"].includes(cierre.familias_lcf);
     sa("alert-mat",[mensaje,familias].filter(Boolean).join(" "),avisoFamilias?"warning":"success",0);
     if(!cierre.convocatoria)await imprimirCartaHorarioMatricula(matEstId,matAnio,true);

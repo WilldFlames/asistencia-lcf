@@ -7,8 +7,21 @@ const { seccionesPermitidas, puedeAccederEstudiante, perteneceComiteEvaluacion, 
 const { obtenerAnioActivo } = require("../utils/lectivo");
 const { archivarConductaDetallada } = require("../utils/archivo-conducta");
 const { calcularPromedioEstudianteArchivado } = require("./calificaciones");
+const { registrarAvisosMovimiento } = require("../utils/movimiento-estudiante");
 
 const canManage = requireRol("admin","auxiliar");
+
+async function actualizarBecaVigente(estudianteId, becado, usuarioId){
+  const anio = await obtenerAnioActivo();
+  await pool.query(`WITH cambio AS (
+      UPDATE estudiantes SET becado=$2 WHERE id=$1 RETURNING id
+    )
+    INSERT INTO becas_comedor_anio (estudiante_id,anio,estado,actualizado_por)
+    SELECT id,$3,CASE WHEN $2 THEN 'aprobado' ELSE 'rechazado' END,$4 FROM cambio
+    ON CONFLICT(estudiante_id,anio) DO UPDATE SET
+      estado=EXCLUDED.estado, actualizado_por=EXCLUDED.actualizado_por, updated_at=NOW()`,
+    [estudianteId,becado,anio,usuarioId]);
+}
 
 function promedioArchivadoTieneDatos(est){
   const rubros=est?.rubros||{};
@@ -231,52 +244,11 @@ async function logHistorial(estudianteId, tipo, valorAnterior, valorNuevo, justi
   }
 }
 
-// Devuelve únicamente al personal docente que realmente atiende al estudiante.
-// Una asignación sin subgrupo atiende a toda la sección; una asignación A/B
-// solo recibe movimientos del mismo subgrupo. Si el estudiante aún no tiene
-// subgrupo, se avisa a toda la sección para no ocultar un ingreso pendiente de
-// clasificación. El profesor guía siempre recibe los movimientos de su grupo.
-async function profesoresParaMovimientoEstudiante(seccionId, subgrupo, db = pool) {
-  if (!seccionId) return [];
-  const r = await db.query(`
-    SELECT DISTINCT destinatario_id AS uid
-    FROM (
-      SELECT a.profesor_id AS destinatario_id
-      FROM asignaciones a
-      WHERE a.seccion_id=$1
-        AND a.profesor_id IS NOT NULL
-        AND a.anio=COALESCE(
-          (SELECT anio FROM anios_lectivos WHERE estado='activo' LIMIT 1),
-          EXTRACT(YEAR FROM (NOW() AT TIME ZONE 'America/Costa_Rica'))::int
-        )
-        AND (
-          COALESCE(a.subgrupo,'')=''
-          OR COALESCE($2::text,'')=''
-          OR UPPER(a.subgrupo)=UPPER($2::text)
-        )
-      UNION
-      SELECT sg.profesor_id AS destinatario_id
-      FROM seccion_guia sg
-      WHERE sg.seccion_id=$1 AND sg.profesor_id IS NOT NULL
-    ) destinatarios
-    WHERE destinatario_id IS NOT NULL
-  `, [seccionId, subgrupo || ""]);
-  return r.rows;
-}
-
 async function notificarMovimientoEstudiante(seccionId, subgrupo, mensaje, tipo, excluirUsuarioId = null, db = pool) {
-  const profesores = await profesoresParaMovimientoEstudiante(seccionId, subgrupo, db);
-  for (const profesor of profesores) {
-    if (excluirUsuarioId && Number(profesor.uid) === Number(excluirUsuarioId)) continue;
-    try {
-      await db.query(
-        "INSERT INTO notificaciones (usuario_id, tipo, mensaje) VALUES ($1,$2,$3)",
-        [profesor.uid, tipo, mensaje]
-      );
-    } catch (e) {
-      // La notificación no debe impedir el movimiento principal del estudiante.
-      console.error("Error notificando movimiento de estudiante", profesor.uid, e.message);
-    }
+  try {
+    await registrarAvisosMovimiento(db,{seccionId,subgrupo,mensaje,tipo,excluirUsuarioId});
+  } catch(e) {
+    console.error("Error notificando movimiento de estudiante:", e.message);
   }
 }
 
@@ -434,12 +406,11 @@ router.post("/", canManage, async (req, res) => {
       await pool.query(`
         UPDATE estudiantes SET
           nombre=$1, primer_apellido=$2, segundo_apellido=$3,
-          fecha_nacimiento=$4, seccion_id=$5, subgrupo=$6, becado=$7,
-          activo=true
-        WHERE id=$8
+          fecha_nacimiento=$4, seccion_id=$5, subgrupo=$6, activo=true
+        WHERE id=$7
       `, [nombre.trim(), primer_apellido.trim(), segundo_apellido.trim(),
-          fecha_nacimiento||null, seccion_id||null, subgrupo||null,
-          becado||false, est.id]);
+          fecha_nacimiento||null, seccion_id||null, subgrupo||null, est.id]);
+      if(becado !== undefined) await actualizarBecaVigente(est.id,!!becado,req.session.usuario.id);
 
       // Notificar reactivación a la sección nueva
       if (seccion_id) {
@@ -463,6 +434,7 @@ router.post("/", canManage, async (req, res) => {
         fecha_nacimiento||null, seccion_id||null, subgrupo||null, becado||false]);
 
     const nuevoId = r.rows[0].id;
+    if(becado) await actualizarBecaVigente(nuevoId,true,req.session.usuario.id);
     // Historial: creación
     await logHistorial(nuevoId, 'creacion',
       null,
@@ -497,13 +469,8 @@ router.put("/:id", canManage, async (req, res) => {
   );
   const old = antes.rows[0] || {};
 
-  if(becadoVal !== null){
-    await pool.query(`UPDATE estudiantes SET nombre=$1,primer_apellido=$2,segundo_apellido=$3,fecha_nacimiento=$4,subgrupo=$5,becado=$6 WHERE id=$7`,
-      [nombre.trim(),primer_apellido.trim(),segundo_apellido.trim(),fecha_nacimiento||null,subgrupo||null,becadoVal,req.params.id]);
-  } else {
-    await pool.query(`UPDATE estudiantes SET nombre=$1,primer_apellido=$2,segundo_apellido=$3,fecha_nacimiento=$4,subgrupo=$5 WHERE id=$6`,
-      [nombre.trim(),primer_apellido.trim(),segundo_apellido.trim(),fecha_nacimiento||null,subgrupo||null,req.params.id]);
-  }
+  await pool.query(`UPDATE estudiantes SET nombre=$1,primer_apellido=$2,segundo_apellido=$3,fecha_nacimiento=$4,subgrupo=$5 WHERE id=$6`,
+    [nombre.trim(),primer_apellido.trim(),segundo_apellido.trim(),fecha_nacimiento||null,subgrupo||null,req.params.id]);
 
   // Registrar cambios en historial. Para no llenar el historial de basura,
   // solo registramos campos que efectivamente cambiaron.
@@ -532,6 +499,7 @@ router.put("/:id", canManage, async (req, res) => {
       null, uid);
   }
   if (becadoVal !== null && Boolean(old.becado) !== becadoVal) {
+    await actualizarBecaVigente(req.params.id,becadoVal,uid);
     await logHistorial(req.params.id, 'cambio_becado',
       old.becado ? 'Becado' : 'No becado',
       becadoVal ? 'Becado' : 'No becado',
@@ -603,7 +571,7 @@ router.put("/:id/becado", require("../middleware/auth").requireRol("admin","auxi
     if(!misSecs.includes(secR.rows[0].seccion_id))
       return res.status(403).json({ error:"Solo podés modificar estudiantes de tu sección asignada" });
   }
-  await pool.query("UPDATE estudiantes SET becado=$1 WHERE id=$2", [!!becado, req.params.id]);
+  await actualizarBecaVigente(req.params.id,!!becado,u.id);
   res.json({ ok: true });
 });
 
@@ -1075,6 +1043,8 @@ router.post("/:id/escape", requireAuth, async (req, res) => {
       res.json({ ok: true, escapado: false });
     }
   } catch(err) {
+    if(err.constraint==="boleta_periodo_lectivo")
+      return res.status(400).json({error:err.message});
     console.error("escape error:", err.message);
     res.status(500).json({ error: err.message });
   }

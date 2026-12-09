@@ -25,7 +25,7 @@ test('matrícula restringida es individual, auditada y solo Dirección autoriza'
 
 test('ausencias trasladadas se reúnen por estudiante, mismo docente, materia y año',()=>{
   const cal=read('routes/calificaciones.js'),cartas=read('routes/cartas.js');
-  assert.match(cal,/ax\.anio=\$1 AND ax\.profesor_id=\$2 AND ax\.materia_id=\$3/);
+  assert.match(cal,/COALESCE\(ax\.anio,\$1\)=\$1 AND ax\.profesor_id=\$2 AND ax\.materia_id=\$3/);
   assert.match(cal,/a\.estudiante_id=ANY/);
   assert.match(cartas,/ax\.anio=\$4 AND ax\.profesor_id=\$5 AND ax\.materia_id=\$6/);
 });

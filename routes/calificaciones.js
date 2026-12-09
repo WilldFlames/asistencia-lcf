@@ -52,13 +52,13 @@ router.get("/mis-asignaciones", requireAuth, async (req, res) => {
           WHERE ev.profesor_id=a.profesor_id
             AND ev.seccion_id=a.seccion_id
             AND ev.materia_id=a.materia_id
-            AND ev.periodo='I Período') AS evaluaciones_i,
+            AND ev.periodo='I Período' AND ev.anio=$3) AS evaluaciones_i,
         (SELECT COUNT(*)::int
            FROM evaluaciones ev
           WHERE ev.profesor_id=a.profesor_id
             AND ev.seccion_id=a.seccion_id
             AND ev.materia_id=a.materia_id
-            AND ev.periodo='II Período') AS evaluaciones_ii,
+            AND ev.periodo='II Período' AND ev.anio=$3) AS evaluaciones_ii,
         regla.id           AS regla_id,
         regla.codigo       AS regla_codigo,
         regla.descripcion  AS regla_descripcion,
@@ -153,8 +153,7 @@ router.get("/mis-asignaciones", requireAuth, async (req, res) => {
       WHERE ev.profesor_id=$1
         AND ev.periodo=$2
         AND m.nombre IN ('Educación para el Hogar','Artes Industriales')
-        AND ev.created_at >= make_date($3,1,1)
-        AND ev.created_at < make_date($3+1,1,1)
+        AND ev.anio=$3
         AND NOT EXISTS (
           SELECT 1 FROM asignaciones a
           WHERE a.profesor_id=ev.profesor_id
@@ -210,15 +209,15 @@ router.get("/reglas", requireAuth, async (req, res) => {
 // Helper: verifica que el profesor tenga una asignación válida con esos
 // identificadores (seccion, materia, subgrupo, periodo). Devuelve la asignación
 // o null si no existe.
-async function verificarAsignacion(profesor_id, seccion_id, materia_id, subgrupo, periodo) {
+async function verificarAsignacion(profesor_id, seccion_id, materia_id, subgrupo, periodo, db=pool, anio=null) {
   // Buscar la asignación con lógica de herencia:
   //   1º intento: asignación creada específicamente para el período pedido
   //   2º intento: asignación del I Período (que hereda automáticamente al II
   //               cuando no existe una versión específica del II)
   // Prioriza siempre la más específica (por eso el ORDER BY).
-  const anioActivo = await obtenerAnioActivo();
-  const r = await pool.query(`
-    SELECT a.id, a.profesor_id, a.seccion_id, a.materia_id, a.subgrupo, a.anio,
+  const anioActivo = anio ?? await obtenerAnioActivo(db);
+  const r = await db.query(`
+    SELECT a.id, a.profesor_id, a.seccion_id, a.materia_id, a.subgrupo, COALESCE(a.anio,$6) AS anio,
            m.nombre AS materia_nombre, s.nombre AS seccion_nombre,
            (
              COALESCE(m.modo_simplificado,false)
@@ -275,9 +274,9 @@ async function verificarAsignacion(profesor_id, seccion_id, materia_id, subgrupo
   // la asignación manual original haya sido sustituida por la rotación A/B.
   // Esto es deliberadamente solo para los dos talleres y para registros
   // creados en el año lectivo activo.
-  const anterior = await pool.query(`
+  const anterior = await db.query(`
     SELECT NULL::integer AS id, ev.profesor_id,ev.seccion_id,ev.materia_id,
-      ev.subgrupo,$5::text AS periodo,s.nombre AS seccion_nombre,s.nivel AS seccion_nivel,
+      ev.subgrupo,ev.anio,$5::text AS periodo,s.nombre AS seccion_nombre,s.nivel AS seccion_nivel,
       m.nombre AS materia_nombre,false AS modo_simplificado,true AS legacy_evaluaciones,
       mre.regla_id,reg.codigo AS regla_codigo,reg.cantidad_pruebas,
       reg.cantidad_proyectos,reg.proyecto_o_prueba,
@@ -293,8 +292,7 @@ async function verificarAsignacion(profesor_id, seccion_id, materia_id, subgrupo
       AND (($4::text IS NULL AND ev.subgrupo IS NULL) OR ev.subgrupo=$4)
       AND ev.periodo=$5
       AND m.nombre IN ('Educación para el Hogar','Artes Industriales')
-      AND ev.created_at >= make_date($6,1,1)
-      AND ev.created_at < make_date($6+1,1,1)
+      AND ev.anio=$6
     LIMIT 1
   `,[profesor_id,seccion_id,materia_id,subgrupo||null,periodo,anioActivo]);
   return anterior.rows[0] || null;
@@ -302,7 +300,8 @@ async function verificarAsignacion(profesor_id, seccion_id, materia_id, subgrupo
 
 // Helper: verifica que la evaluación exista Y pertenezca al usuario logueado.
 async function getEvaluacionMia(u, evaluacion_id) {
-  const r = await pool.query("SELECT * FROM evaluaciones WHERE id=$1", [evaluacion_id]);
+  const anio=await obtenerAnioActivo();
+  const r = await pool.query("SELECT * FROM evaluaciones WHERE id=$1 AND anio=$2", [evaluacion_id,anio]);
   if (!r.rows.length) return { err: 404, msg: "Evaluación no encontrada." };
   if (Number(r.rows[0].profesor_id) !== Number(u.id)) {
     return { err: 403, msg: "Esta evaluación no te pertenece." };
@@ -341,11 +340,11 @@ router.get("/evaluaciones", requireAuth, async (req, res) => {
         AND e.seccion_id  = $2
         AND e.materia_id  = $3
         AND (($4::text IS NULL AND e.subgrupo IS NULL) OR e.subgrupo = $4)
-        AND e.periodo     = $5
+        AND e.periodo     = $5 AND e.anio=$6
       ORDER BY e.tipo, e.fecha, e.id
-    `, [u.id, seccion_id, materia_id, subgrupo || null, periodo]);
+    `, [u.id, seccion_id, materia_id, subgrupo || null, periodo,asig.anio]);
     // Incluir estado de cierre para que el frontend deshabilite acciones
-    const cierre = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, periodo);
+    const cierre = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, periodo, asig.anio);
     res.json({ asignacion: asig, evaluaciones: r.rows, cierre });
   } catch (e) {
     console.error("evaluaciones GET:", e);
@@ -375,8 +374,8 @@ router.get("/resumen-rubro", requireAuth, async (req,res)=>{
   const evaluaciones=await pool.query(`SELECT id,nombre,descripcion,fecha,fecha_asignacion,puntaje_total
     FROM evaluaciones WHERE profesor_id=$1 AND seccion_id=$2 AND materia_id=$3
       AND ($4::text IS NULL AND subgrupo IS NULL OR subgrupo=$4)
-      AND periodo=$5 AND tipo=$6 ORDER BY fecha,id`,
-    [u.id,seccion_id,materia_id,subgrupo||null,periodo,tipo]);
+      AND periodo=$5 AND tipo=$6 AND anio=$7 ORDER BY fecha,id`,
+    [u.id,seccion_id,materia_id,subgrupo||null,periodo,tipo,asig.anio]);
   const ids=evaluaciones.rows.map(e=>e.id);
   let indicadores=[],notas=[];
   if(ids.length){
@@ -428,7 +427,7 @@ router.post("/evaluaciones", requireAuth, async (req, res) => {
   if (!asig) return res.status(403).json({ error: "Sin acceso a esta asignación." });
 
   // Si el período está cerrado, no se permiten cambios
-  const cierre = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, periodo);
+  const cierre = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, periodo, asig.anio);
   if (cierre.cerrado) {
     return res.status(423).json({ error: "El período está cerrado. Pedile al administrador que lo reabra para hacer cambios." });
   }
@@ -447,8 +446,8 @@ router.post("/evaluaciones", requireAuth, async (req, res) => {
     const pesoPruebas = Number(asig.porc_pruebas || 0);
     if (pesoPruebas > 0) {
       const yaUsado = await pool.query(
-        "SELECT COALESCE(SUM(valor_porcentual),0)::numeric AS suma FROM evaluaciones WHERE profesor_id=$1 AND seccion_id=$2 AND materia_id=$3 AND (($4::text IS NULL AND subgrupo IS NULL) OR subgrupo=$4) AND periodo=$5 AND tipo='examen'",
-        [u.id, seccion_id, materia_id, subgrupo || null, periodo]
+        "SELECT COALESCE(SUM(valor_porcentual),0)::numeric AS suma FROM evaluaciones WHERE profesor_id=$1 AND seccion_id=$2 AND materia_id=$3 AND (($4::text IS NULL AND subgrupo IS NULL) OR subgrupo=$4) AND periodo=$5 AND anio=$6 AND tipo='examen'",
+        [u.id, seccion_id, materia_id, subgrupo || null, periodo,asig.anio]
       );
       const sumaActual = Number(yaUsado.rows[0].suma);
       const sumaConNuevo = sumaActual + vp;
@@ -480,8 +479,8 @@ router.post("/evaluaciones", requireAuth, async (req, res) => {
   if (asig.regla_id) {
     if (tipo === 'examen' && asig.cantidad_pruebas > 0) {
       const c = await pool.query(
-        "SELECT COUNT(*)::int AS n FROM evaluaciones WHERE profesor_id=$1 AND seccion_id=$2 AND materia_id=$3 AND (($4::text IS NULL AND subgrupo IS NULL) OR subgrupo=$4) AND periodo=$5 AND tipo='examen'",
-        [u.id, seccion_id, materia_id, subgrupo || null, periodo]
+        "SELECT COUNT(*)::int AS n FROM evaluaciones WHERE profesor_id=$1 AND seccion_id=$2 AND materia_id=$3 AND (($4::text IS NULL AND subgrupo IS NULL) OR subgrupo=$4) AND periodo=$5 AND anio=$6 AND tipo='examen'",
+        [u.id, seccion_id, materia_id, subgrupo || null, periodo,asig.anio]
       );
       if (c.rows[0].n >= asig.cantidad_pruebas) {
         aviso = `El REAC indica ${asig.cantidad_pruebas} prueba${asig.cantidad_pruebas>1?'s':''} para esta materia. Esta sería la #${c.rows[0].n + 1}.`;
@@ -489,8 +488,8 @@ router.post("/evaluaciones", requireAuth, async (req, res) => {
     }
     if (tipo === 'proyecto' && asig.cantidad_proyectos > 0) {
       const c = await pool.query(
-        "SELECT COUNT(*)::int AS n FROM evaluaciones WHERE profesor_id=$1 AND seccion_id=$2 AND materia_id=$3 AND (($4::text IS NULL AND subgrupo IS NULL) OR subgrupo=$4) AND periodo=$5 AND tipo='proyecto'",
-        [u.id, seccion_id, materia_id, subgrupo || null, periodo]
+        "SELECT COUNT(*)::int AS n FROM evaluaciones WHERE profesor_id=$1 AND seccion_id=$2 AND materia_id=$3 AND (($4::text IS NULL AND subgrupo IS NULL) OR subgrupo=$4) AND periodo=$5 AND anio=$6 AND tipo='proyecto'",
+        [u.id, seccion_id, materia_id, subgrupo || null, periodo,asig.anio]
       );
       if (c.rows[0].n >= asig.cantidad_proyectos) {
         aviso = `El REAC indica ${asig.cantidad_proyectos} proyecto${asig.cantidad_proyectos>1?'s':''} para esta materia. Este sería el #${c.rows[0].n + 1}.`;
@@ -507,10 +506,10 @@ router.post("/evaluaciones", requireAuth, async (req, res) => {
       : indicadores.reduce((s, i) => s + Number(i.puntaje_maximo), 0);
     const vp = tipo === 'examen' ? Number(valor_porcentual) : null;
     const ev = await client.query(`
-      INSERT INTO evaluaciones (profesor_id, seccion_id, materia_id, subgrupo, periodo, tipo, nombre, descripcion, fecha, fecha_asignacion, puntaje_total, valor_porcentual)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      INSERT INTO evaluaciones (profesor_id, seccion_id, materia_id, subgrupo, periodo, tipo, nombre, descripcion, fecha, fecha_asignacion, puntaje_total, valor_porcentual,anio)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
       RETURNING *
-    `, [u.id, seccion_id, materia_id, subgrupo || null, periodo, tipo, nombre.trim(), descripcion || null, fecha, ((tipo === 'tarea' || tipo === 'proyecto') ? fecha_asignacion : null), pt, vp]);
+    `, [u.id, seccion_id, materia_id, subgrupo || null, periodo, tipo, nombre.trim(), descripcion || null, fecha, ((tipo === 'tarea' || tipo === 'proyecto') ? fecha_asignacion : null), pt, vp,asig.anio]);
     const evaluacion = ev.rows[0];
 
     if (tipo !== 'examen') {
@@ -550,7 +549,7 @@ router.put("/evaluaciones/:id", requireAuth, async (req, res) => {
   const { row, err, msg } = await getEvaluacionMia(u, req.params.id);
   if (err) return res.status(err).json({ error: msg });
   // Bloquear si período cerrado
-  const cierre = await getEstadoPeriodo(u.id, row.seccion_id, row.materia_id, row.subgrupo, row.periodo);
+  const cierre = await getEstadoPeriodo(u.id, row.seccion_id, row.materia_id, row.subgrupo, row.periodo,row.anio);
   if (cierre.cerrado) return res.status(423).json({ error: "El período está cerrado. Pedile al admin que lo reabra para hacer cambios." });
   const { nombre, descripcion, fecha, fecha_asignacion, puntaje_total, valor_porcentual } = req.body;
   if (!nombre || !fecha) return res.status(400).json({ error: "Faltan campos." });
@@ -568,8 +567,8 @@ router.put("/evaluaciones/:id", requireAuth, async (req, res) => {
     const pesoPruebas = Number(asig?.porc_pruebas || 0);
     if (pesoPruebas > 0) {
       const yaUsado = await pool.query(
-        "SELECT COALESCE(SUM(valor_porcentual),0)::numeric AS suma FROM evaluaciones WHERE profesor_id=$1 AND seccion_id=$2 AND materia_id=$3 AND (($4::text IS NULL AND subgrupo IS NULL) OR subgrupo=$4) AND periodo=$5 AND tipo='examen' AND id<>$6",
-        [u.id, row.seccion_id, row.materia_id, row.subgrupo || null, row.periodo, row.id]
+        "SELECT COALESCE(SUM(valor_porcentual),0)::numeric AS suma FROM evaluaciones WHERE profesor_id=$1 AND seccion_id=$2 AND materia_id=$3 AND (($4::text IS NULL AND subgrupo IS NULL) OR subgrupo=$4) AND periodo=$5 AND tipo='examen' AND id<>$6 AND anio=$7",
+        [u.id, row.seccion_id, row.materia_id, row.subgrupo || null, row.periodo, row.id,row.anio]
       );
       const sumaOtros = Number(yaUsado.rows[0].suma);
       if (sumaOtros + vp > pesoPruebas + 0.01) {
@@ -600,7 +599,7 @@ router.delete("/evaluaciones/:id", requireAuth, async (req, res) => {
   const u = req.session.usuario;
   const { row, err, msg } = await getEvaluacionMia(u, req.params.id);
   if (err) return res.status(err).json({ error: msg });
-  const cierre = await getEstadoPeriodo(u.id, row.seccion_id, row.materia_id, row.subgrupo, row.periodo);
+  const cierre = await getEstadoPeriodo(u.id, row.seccion_id, row.materia_id, row.subgrupo, row.periodo,row.anio);
   if (cierre.cerrado) return res.status(423).json({ error: "El período está cerrado. Pedile al admin que lo reabra para hacer cambios." });
   await pool.query("DELETE FROM evaluaciones WHERE id=$1", [row.id]);
   res.json({ ok: true });
@@ -653,7 +652,7 @@ router.put("/evaluaciones/:id/notas", requireAuth, async (req, res) => {
   const u = req.session.usuario;
   const { row: ev, err, msg } = await getEvaluacionMia(u, req.params.id);
   if (err) return res.status(err).json({ error: msg });
-  const cierre = await getEstadoPeriodo(u.id, ev.seccion_id, ev.materia_id, ev.subgrupo, ev.periodo);
+  const cierre = await getEstadoPeriodo(u.id, ev.seccion_id, ev.materia_id, ev.subgrupo, ev.periodo,ev.anio);
   if (cierre.cerrado) return res.status(423).json({ error: "El período está cerrado. Pedile al admin que lo reabra para hacer cambios." });
   const { notas, observaciones=[] } = req.body;
   if (!Array.isArray(notas)) return res.status(400).json({ error: "El campo notas debe ser un array." });
@@ -760,41 +759,43 @@ function puntosAsistenciaMEP(porcentajeAusencias) {
 
 // Verifica si el período de una asignación está cerrado actualmente.
 // Devuelve { cerrado: true, cerrado_en, cerrado_por } o { cerrado: false }
-async function getEstadoPeriodo(profesor_id, seccion_id, materia_id, subgrupo, periodo) {
+async function getEstadoPeriodo(profesor_id, seccion_id, materia_id, subgrupo, periodo, anio=null) {
+  const curso=anio ?? await obtenerAnioActivo();
   const r = await pool.query(`
     SELECT id, cerrado_en, cerrado_por
     FROM periodos_cerrados
     WHERE profesor_id=$1 AND seccion_id=$2 AND materia_id=$3
       AND (($4::text IS NULL AND subgrupo IS NULL) OR subgrupo=$4)
-      AND periodo=$5 AND reabierto_en IS NULL
+      AND periodo=$5 AND anio=$6 AND reabierto_en IS NULL
     ORDER BY cerrado_en DESC
     LIMIT 1
-  `, [profesor_id, seccion_id, materia_id, subgrupo || null, periodo]);
+  `, [profesor_id, seccion_id, materia_id, subgrupo || null, periodo,curso]);
   if (!r.rows.length) return { cerrado: false };
   return { cerrado: true, ...r.rows[0] };
 }
 
 // Calcula los rubros para todos los estudiantes de una asignación.
 // Devuelve { regla, estudiantes: [{estudiante_id, rubros, total, asistencia}] }
-async function calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, subgrupo, periodo, estudianteForzadoId=null, permitirTrasladoAnterior=true) {
+async function calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, subgrupo, periodo, estudianteForzadoId=null, permitirTrasladoAnterior=true, db=pool, anio=null) {
   const sub = subgrupo || null;
 
   // 1. Verificar acceso y obtener regla REAC
-  const asig = await verificarAsignacion(profesor_id, seccion_id, materia_id, sub, periodo);
+  const asig = await verificarAsignacion(profesor_id, seccion_id, materia_id, sub, periodo,db,anio);
   if (!asig) throw new Error('Sin acceso a la asignación.');
 
   // 2. Cargar regla oficial
   let regla = null;
   if (asig.regla_id) {
-    const r = await pool.query("SELECT * FROM materia_evaluacion_oficial WHERE id=$1", [asig.regla_id]);
+    const r = await db.query("SELECT * FROM materia_evaluacion_oficial WHERE id=$1", [asig.regla_id]);
     regla = r.rows[0] || null;
   }
-  if (!regla) {
-    throw new Error('No hay regla REAC para esta materia/nivel. No se pueden calcular promedios.');
-  }
+  const soloAsistencia=anio!=null && !regla && ["Guía","Orientación","Conducta","Fortalecimiento Matemático"].includes(asig.materia_nombre);
+  if(soloAsistencia)regla={};
+  if(!regla)throw new Error('No hay regla REAC para esta materia/nivel. No se pueden calcular promedios.');
+
 
   // 3. Cargar todos los estudiantes activos de esta asignación
-  const estudiantesR = await pool.query(`
+  const estudiantesR = await db.query(`
     SELECT e.id, e.cedula, e.nombre, e.primer_apellido, e.segundo_apellido, e.subgrupo,
       COALESCE(ad.no_significativa,false) AS adecuacion_no_significativa,
       COALESCE(ad.significativa,false) AS adecuacion_significativa,
@@ -822,7 +823,7 @@ async function calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, 
     };
 
     // Cargar porcentajes guardados
-    const csR = await pool.query(`
+    const csR = await db.query(`
       SELECT estudiante_id, pct_cotidiano, pct_tareas, pct_pruebas, pct_proyectos
       FROM calificaciones_simplificadas
       WHERE asignacion_id = $1 AND periodo = $2
@@ -832,18 +833,21 @@ async function calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, 
     // Calcular asistencia (mismo patrón que el modo normal).
     // IMPORTANTE: la tabla sesiones_asistencia solo tiene la columna `lecciones`
     // (no lecciones_realizadas ni lecciones_planeadas). Hay que usar esa.
-    const fechasSimpl = await obtenerRangoPeriodo(periodo);
-    const ausR = await pool.query(`
+    const fechasSimpl = await obtenerRangoPeriodo(periodo,db,asig.anio);
+    const ausR = await db.query(`
       SELECT a.estudiante_id, COALESCE(SUM(s.lecciones),0)::int AS total,
+        COALESCE(SUM(CASE WHEN a.estado='A' AND a.justificada=true THEN COALESCE(a.lecciones_ausentes,s.lecciones) ELSE 0 END),0)::int AS aus_just,
+        COUNT(*) FILTER (WHERE a.estado='T')::int AS tardias,
         COALESCE(SUM(CASE WHEN a.estado='A' AND a.justificada=false THEN COALESCE(a.lecciones_ausentes,s.lecciones) ELSE 0 END),0)::int AS aus
       FROM asistencia a
       JOIN sesiones_asistencia s ON s.id = a.sesion_id
       JOIN asignaciones ax ON ax.id=s.asignacion_id
-      WHERE ax.anio=$1 AND ax.profesor_id=$2 AND ax.materia_id=$3
+      WHERE COALESCE(ax.anio,$1)=$1 AND ax.profesor_id=$2 AND ax.materia_id=$3
         AND s.fecha BETWEEN $4 AND $5 AND a.estudiante_id=ANY($6::int[])
       GROUP BY a.estudiante_id
     `, [asig.anio,asig.profesor_id,asig.materia_id,fechasSimpl.desde,fechasSimpl.hasta,estudiantes.map(e=>e.id)]);
     const ausPorEst = new Map(ausR.rows.map(r => [Number(r.estudiante_id), Number(r.aus)]));
+    const detalleAsistencia=new Map(ausR.rows.map(r=>[Number(r.estudiante_id),r]));
     const totalPorEst = new Map(ausR.rows.map(r => [Number(r.estudiante_id), Number(r.total)]));
 
     const resultado = estudiantes.map(e => {
@@ -890,35 +894,37 @@ async function calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, 
         asistencia: {
           total_lecciones: totalLeccionesGlobal,
           lecciones_ausentes_injust: ausentes,
+          lecciones_ausentes_just:detalleAsistencia.get(e.id)?.aus_just||0,
+          tardias:detalleAsistencia.get(e.id)?.tardias||0,
           porcentaje_ausencias: porcAusencias,
           pct: pesos.asistencia > 0 ? ptosAsist : 0,
           peso: pesos.asistencia,
         },
-        total: Number(total.toFixed(2)),
+        total: soloAsistencia?null:Number(total.toFixed(2)),
         modo_simplificado: true,
       };
     });
 
-    return { regla, estudiantes: resultado, modo_simplificado: true };
+    return { asignacion:asig, regla, estudiantes: resultado, modo_simplificado: true };
   }
 
   // 4. Cargar todas las evaluaciones del período para esta asignación, con sus notas
-  const evalsR = await pool.query(`
+  const evalsR = await db.query(`
     SELECT e.id, e.tipo, e.puntaje_total, e.valor_porcentual
     FROM evaluaciones e
     WHERE e.profesor_id = $1 AND e.seccion_id = $2 AND e.materia_id = $3
       AND (($4::text IS NULL AND e.subgrupo IS NULL) OR e.subgrupo=$4)
-      AND e.periodo = $5
-  `, [profesor_id, seccion_id, materia_id, sub, periodo]);
-  const observacionesR=await pool.query(`
+      AND e.periodo = $5 AND e.anio=$6
+  `, [profesor_id, seccion_id, materia_id, sub, periodo,asig.anio]);
+  const observacionesR=await db.query(`
     SELECT eo.estudiante_id,e.tipo,e.nombre,eo.observacion
     FROM evaluacion_observaciones eo
     JOIN evaluaciones e ON e.id=eo.evaluacion_id
     WHERE e.profesor_id=$1 AND e.seccion_id=$2 AND e.materia_id=$3
       AND (($4::text IS NULL AND e.subgrupo IS NULL) OR e.subgrupo=$4)
-      AND e.periodo=$5 AND BTRIM(eo.observacion)<>''
+      AND e.periodo=$5 AND e.anio=$6 AND BTRIM(eo.observacion)<>''
     ORDER BY e.fecha,e.id
-  `,[profesor_id,seccion_id,materia_id,sub,periodo]);
+  `,[profesor_id,seccion_id,materia_id,sub,periodo,asig.anio]);
   const observacionesPorEstudiante=new Map();
   for(const o of observacionesR.rows){
     const id=Number(o.estudiante_id);
@@ -968,7 +974,7 @@ async function calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, 
   // Cargar notas por cada evaluación
   for (const ev of evalsR.rows) {
     if (ev.tipo === 'examen') {
-      const ntx = await pool.query("SELECT estudiante_id, puntos_obtenidos FROM notas_examen WHERE evaluacion_id=$1", [ev.id]);
+      const ntx = await db.query("SELECT estudiante_id, puntos_obtenidos FROM notas_examen WHERE evaluacion_id=$1", [ev.id]);
       const notasMap = new Map(ntx.rows.map(n => [Number(n.estudiante_id), Number(n.puntos_obtenidos)]));
       const ptotal = Number(ev.puntaje_total);
       const vpGuardado = Number(ev.valor_porcentual || 0);
@@ -995,9 +1001,9 @@ async function calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, 
       }
     } else {
       // tarea, cotidiano, proyecto
-      const indsR = await pool.query("SELECT id, puntaje_maximo FROM indicadores WHERE evaluacion_id=$1", [ev.id]);
+      const indsR = await db.query("SELECT id, puntaje_maximo FROM indicadores WHERE evaluacion_id=$1", [ev.id]);
       const indMaxMap = new Map(indsR.rows.map(i => [Number(i.id), Number(i.puntaje_maximo)]));
-      const ntxR = await pool.query("SELECT estudiante_id, indicador_id, puntaje FROM notas_indicador WHERE evaluacion_id=$1", [ev.id]);
+      const ntxR = await db.query("SELECT estudiante_id, indicador_id, puntaje FROM notas_indicador WHERE evaluacion_id=$1", [ev.id]);
       // Sumar por estudiante
       const obtPorEst = new Map(); // estudiante_id → suma de puntajes en esta evaluación
       const tieneAlgo = new Map(); // estudiante_id → bool si tiene al menos un puntaje
@@ -1021,23 +1027,26 @@ async function calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, 
   }
 
   // 5. Calcular % de asistencia automáticamente desde el módulo de asistencia
-  const fechas = await obtenerRangoPeriodo(periodo);
+  const fechas = await obtenerRangoPeriodo(periodo,db,asig.anio);
   // Total de lecciones impartidas en el período por esta asignación
   // (sumamos sesiones_asistencia.lecciones * cantidad_estudiantes_en_sesión)
   // Pero para cada estudiante calculamos sus propias ausencias.
   // Estrategia: por asignación, sumamos total lecciones impartidas
   // y por estudiante, sumamos lecciones_ausentes donde justificada=false.
-  const ausR = await pool.query(`
+  const ausR = await db.query(`
     SELECT a.estudiante_id, COALESCE(SUM(s.lecciones),0)::int AS total_lecciones,
-      COALESCE(SUM(CASE WHEN a.estado='A' AND a.justificada=false THEN COALESCE(a.lecciones_ausentes,s.lecciones) ELSE 0 END),0)::int AS ausentes
+      COALESCE(SUM(CASE WHEN a.estado='A' AND a.justificada=true THEN COALESCE(a.lecciones_ausentes,s.lecciones) ELSE 0 END),0)::int AS aus_just,
+        COUNT(*) FILTER (WHERE a.estado='T')::int AS tardias,
+        COALESCE(SUM(CASE WHEN a.estado='A' AND a.justificada=false THEN COALESCE(a.lecciones_ausentes,s.lecciones) ELSE 0 END),0)::int AS ausentes
     FROM asistencia a
     JOIN sesiones_asistencia s ON s.id = a.sesion_id
     JOIN asignaciones ax ON ax.id=s.asignacion_id
-    WHERE ax.anio=$1 AND ax.profesor_id=$2 AND ax.materia_id=$3
+    WHERE COALESCE(ax.anio,$1)=$1 AND ax.profesor_id=$2 AND ax.materia_id=$3
       AND s.fecha BETWEEN $4 AND $5 AND a.estudiante_id=ANY($6::int[])
     GROUP BY a.estudiante_id
   `, [asig.anio,asig.profesor_id,asig.materia_id,fechas.desde,fechas.hasta,estudiantes.map(e=>e.id)]);
   const ausPorEst = new Map(ausR.rows.map(r => [Number(r.estudiante_id), Number(r.ausentes)]));
+  const detalleAsistencia=new Map(ausR.rows.map(r=>[Number(r.estudiante_id),r]));
   const totalPorEst = new Map(ausR.rows.map(r => [Number(r.estudiante_id), Number(r.total_lecciones)]));
 
   // 6. Armar respuesta por estudiante
@@ -1105,13 +1114,15 @@ async function calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, 
       asistencia: {
         total_lecciones: totalLecciones,
         lecciones_ausentes_injust: ausentes,
+          lecciones_ausentes_just:detalleAsistencia.get(e.id)?.aus_just||0,
+          tardias:detalleAsistencia.get(e.id)?.tardias||0,
         porcentaje_ausencias: porcAusencias,
         puntos_mep: ptosAsist,
         pct: pctAsist,
         peso: pesos.asistencia
       },
       observaciones_evaluaciones:observacionesPorEstudiante.get(Number(e.id))||[],
-      total: totalPct
+      total: soloAsistencia?null:totalPct
     };
   });
 
@@ -1119,13 +1130,13 @@ async function calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, 
   // debe conservarse completo. Recuperamos el cálculo ya existente en su
   // sección anterior solamente cuando aquí no tiene ninguna nota. No se hace
   // en II período: las evaluaciones en curso se trasladan manualmente.
-  if (permitirTrasladoAnterior && periodo === 'I Período') {
+  if (!soloAsistencia && permitirTrasladoAnterior && periodo === 'I Período') {
     const sinNotas = resultado.filter(x =>
       !['cotidiano','tarea','examen','proyecto'].some(k => Number(x.rubros[k]?.cant_con_nota || 0) > 0)
     );
     if (sinNotas.length) {
       const ids = sinNotas.map(x => Number(x.estudiante_id));
-      const origenR = await pool.query(`
+      const origenR = await db.query(`
         SELECT DISTINCT ON (n.estudiante_id)
           n.estudiante_id, ev.profesor_id, ev.seccion_id, ev.subgrupo
         FROM (
@@ -1135,14 +1146,14 @@ async function calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, 
         ) n
         JOIN evaluaciones ev ON ev.id=n.evaluacion_id
         WHERE ev.materia_id=$2 AND ev.periodo='I Período'
-          AND ev.seccion_id<>$3 AND EXTRACT(YEAR FROM ev.fecha)=$4
+          AND ev.seccion_id<>$3 AND ev.anio=$4
         ORDER BY n.estudiante_id, ev.fecha DESC, ev.id DESC
       `,[ids,materia_id,seccion_id,asig.anio]);
       for(const origen of origenR.rows){
         try{
           const previo=await calcularPromediosAsignacion(
             Number(origen.profesor_id),origen.seccion_id,materia_id,origen.subgrupo,'I Período',
-            Number(origen.estudiante_id),false
+            Number(origen.estudiante_id),false,db,asig.anio
           );
           const calculado=previo.estudiantes.find(x=>Number(x.estudiante_id)===Number(origen.estudiante_id));
           const destino=resultado.find(x=>Number(x.estudiante_id)===Number(origen.estudiante_id));
@@ -1189,7 +1200,7 @@ router.get("/promedio/seccion", requireAuth, async (req, res) => {
   try {
     let data = await calcularPromediosAsignacion(u.id, seccion_id, materia_id, subgrupo, periodo);
     data=await aplicarNotasTraslado(data,Number(materia_id),periodo,Number(data.asignacion.anio));
-    const cierre = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, periodo);
+    const cierre = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, periodo, data.asignacion.anio);
     res.json({ ...data, cierre });
   } catch (e) {
     console.error("promedio/seccion:", e);
@@ -1235,7 +1246,7 @@ router.get("/promedio/anual", requireAuth, async (req, res) => {
         ) n
         JOIN evaluaciones ev ON ev.id=n.evaluacion_id
         WHERE ev.materia_id=$2 AND ev.periodo='I Período'
-          AND ev.seccion_id<>$3 AND EXTRACT(YEAR FROM ev.fecha)=$4
+          AND ev.seccion_id<>$3 AND ev.anio=$4
         ORDER BY n.estudiante_id,ev.fecha DESC,ev.id DESC
       `,[ids,materia_id,seccion_id,dataII.asignacion.anio]);
       const recuperados=[];
@@ -1328,8 +1339,8 @@ router.get("/promedio/anual", requireAuth, async (req, res) => {
     });
 
     // Estado de cierre por período
-    const cierreI  = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, 'I Período');
-    const cierreII = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, 'II Período');
+    const cierreI  = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, 'I Período', base.asignacion.anio);
+    const cierreII = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, 'II Período', base.asignacion.anio);
 
     res.json({
       asignacion: base.asignacion,
@@ -1361,13 +1372,13 @@ router.post("/periodo/cerrar", requireAuth, async (req, res) => {
   const asig = await verificarAsignacion(u.id, seccion_id, materia_id, subgrupo, periodo);
   if (!asig) return res.status(403).json({ error: "Sin acceso a esta asignación." });
   // Verificar que no esté ya cerrado
-  const estado = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, periodo);
+  const estado = await getEstadoPeriodo(u.id, seccion_id, materia_id, subgrupo, periodo, asig.anio);
   if (estado.cerrado) return res.status(400).json({ error: "El período ya está cerrado." });
   // Insertar registro
   await pool.query(`
-    INSERT INTO periodos_cerrados (profesor_id, seccion_id, materia_id, subgrupo, periodo, cerrado_en, cerrado_por)
-    VALUES ($1, $2, $3, $4, $5, NOW(), $6)
-  `, [u.id, seccion_id, materia_id, subgrupo || null, periodo, u.id]);
+    INSERT INTO periodos_cerrados (profesor_id, seccion_id, materia_id, subgrupo, periodo, cerrado_en, cerrado_por,anio)
+    VALUES ($1, $2, $3, $4, $5, NOW(), $6,$7)
+  `, [u.id, seccion_id, materia_id, subgrupo || null, periodo, u.id,asig.anio]);
   res.json({ ok: true });
 });
 
@@ -1391,9 +1402,9 @@ router.post("/periodo/reabrir", requireAuth, async (req, res) => {
     SET reabierto_en = NOW(), reabierto_por = $1, motivo_reapertura = $2
     WHERE profesor_id=$3 AND seccion_id=$4 AND materia_id=$5
       AND (($6::text IS NULL AND subgrupo IS NULL) OR subgrupo=$6)
-      AND periodo=$7 AND reabierto_en IS NULL
+      AND periodo=$7 AND anio=$8 AND reabierto_en IS NULL
     RETURNING id
-  `, [u.id, motivo.trim(), profesor_id, seccion_id, materia_id, subgrupo || null, periodo]);
+  `, [u.id, motivo.trim(), profesor_id, seccion_id, materia_id, subgrupo || null, periodo,await obtenerAnioActivo()]);
   if (!r.rows.length) {
     return res.status(404).json({ error: "No hay un período cerrado para reabrir." });
   }
@@ -1405,6 +1416,7 @@ router.post("/periodo/reabrir", requireAuth, async (req, res) => {
 // Si es admin, devuelve TODOS los cerrados de TODOS los profesores.
 router.get("/periodos/cerrados", requireAuth, async (req, res) => {
   const u = req.session.usuario;
+  const anio=await obtenerAnioActivo();
   if (u.rol === 'admin') {
     const r = await pool.query(`
       SELECT pc.*, s.nombre AS seccion_nombre, m.nombre AS materia_nombre,
@@ -1413,9 +1425,9 @@ router.get("/periodos/cerrados", requireAuth, async (req, res) => {
       JOIN secciones s ON s.id = pc.seccion_id
       JOIN materias m ON m.id = pc.materia_id
       JOIN usuarios prof ON prof.id = pc.profesor_id
-      WHERE pc.reabierto_en IS NULL
+      WHERE pc.anio=$1 AND pc.reabierto_en IS NULL
       ORDER BY pc.cerrado_en DESC
-    `);
+    `,[anio]);
     return res.json(r.rows);
   }
   const r = await pool.query(`
@@ -1423,9 +1435,9 @@ router.get("/periodos/cerrados", requireAuth, async (req, res) => {
     FROM periodos_cerrados pc
     JOIN secciones s ON s.id = pc.seccion_id
     JOIN materias m ON m.id = pc.materia_id
-    WHERE pc.profesor_id=$1 AND pc.reabierto_en IS NULL
+    WHERE pc.profesor_id=$1 AND pc.anio=$2 AND pc.reabierto_en IS NULL
     ORDER BY pc.cerrado_en DESC
-  `, [u.id]);
+  `, [u.id,anio]);
   res.json(r.rows);
 });
 
@@ -1591,7 +1603,7 @@ router.get("/historial-previo", requireAuth, async (req, res) => {
       JOIN secciones sec ON sec.id = e.seccion_id
       LEFT JOIN notas_examen ne ON ne.evaluacion_id = e.id AND ne.estudiante_id = $2
       WHERE e.materia_id = $3
-        AND EXTRACT(YEAR FROM e.fecha) = $4
+        AND e.anio = $4
         AND (
           -- Solo evaluaciones donde el estudiante TIENE nota registrada
           ne.puntos_obtenidos IS NOT NULL
@@ -1672,6 +1684,10 @@ router.post("/jalar-nota", requireAuth, async (req, res) => {
     if (u.rol !== "admin" && Number(dest.profesor_id) !== Number(u.id)) {
       throw { status:403, error:"Solo el profesor a cargo puede jalar notas a su evaluación." };
     }
+
+    const anio=await obtenerAnioActivo(client);
+    if(dest.anio!==anio || orig.anio!==anio)
+      throw {status:409,error:"Solo se pueden trasladar notas del curso lectivo activo."};
 
     // Validar coherencia
     if (orig.tipo !== dest.tipo) {
@@ -1838,7 +1854,7 @@ router.get("/mis-evaluaciones-misma-materia", requireAuth, async (req, res) => {
         AND e.seccion_id = $2
         AND e.materia_id = $3
         AND COALESCE(e.subgrupo,'') = COALESCE($4,'')
-        AND EXTRACT(YEAR FROM e.fecha) = $5
+        AND e.anio = $5
       ORDER BY e.tipo, e.fecha
     `, [a.profesor_id, a.seccion_id, a.materia_id, a.subgrupo, a.anio]);
     res.json(r.rows);
@@ -1862,7 +1878,7 @@ router.get("/evaluaciones-copiables", requireAuth, async (req, res) => {
   if (!asignacion_id || !tipo) return res.status(400).json({ error: "asignacion_id y tipo requeridos" });
   try {
     const aR = await pool.query(
-      `SELECT profesor_id, seccion_id, materia_id, subgrupo, periodo
+      `SELECT profesor_id, seccion_id, materia_id, subgrupo, periodo, anio
        FROM asignaciones WHERE id = $1`, [asignacion_id]
     );
     if (!aR.rows.length) return res.status(404).json({ error: "Asignación no encontrada" });
@@ -1873,7 +1889,7 @@ router.get("/evaluaciones-copiables", requireAuth, async (req, res) => {
     // pero de OTRAS asignaciones (secciones/subgrupos distintos).
     // Si viene ?periodo, se filtra solo a ese período (típico: profe copiando
     // dentro del mismo período lectivo — el de II no aplica al de I y viceversa).
-    const params = [a.profesor_id, a.materia_id, tipo, a.seccion_id, a.subgrupo, a.periodo];
+    const params = [a.profesor_id, a.materia_id, tipo, a.seccion_id, a.subgrupo, a.periodo,a.anio??await obtenerAnioActivo()];
     let filtroPeriodo = "";
     if (periodo) {
       params.push(periodo);
@@ -1888,7 +1904,7 @@ router.get("/evaluaciones-copiables", requireAuth, async (req, res) => {
       JOIN secciones s ON s.id = e.seccion_id
       WHERE e.profesor_id = $1
         AND e.materia_id = $2
-        AND e.tipo = $3
+        AND e.tipo = $3 AND e.anio=$7
         AND NOT (e.seccion_id = $4 AND COALESCE(e.subgrupo,'') = COALESCE($5,'') AND e.periodo = $6)
         ${filtroPeriodo}
       ORDER BY e.periodo DESC, e.fecha DESC, s.nombre
@@ -1906,9 +1922,9 @@ module.exports = router;
 // Helper para archivado por "Aplicar Matrículas": calcula promedios sin validar
 // sesión de profe (usa admin implícito). Devuelve la misma estructura que el
 // endpoint público /promedio/seccion.
-module.exports.calcularPromediosParaArchivo = async function(client, profesor_id, seccion_id, materia_id, subgrupo, periodo, estudianteId = null){
+module.exports.calcularPromediosParaArchivo = async function(client, profesor_id, seccion_id, materia_id, subgrupo, periodo, estudianteId = null, anio=null){
   try {
-    return await calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, subgrupo, periodo, estudianteId);
+    return await calcularPromediosAsignacion(profesor_id, seccion_id, materia_id, subgrupo, periodo, estudianteId,true,client,anio);
   } catch(e){
     // Si falla (sin regla REAC, sin evaluaciones, etc.), devolvemos null y el
     // proceso de archivo la salta. No debe romper el flujo completo.

@@ -454,6 +454,8 @@ async function initDB() {
         UNIQUE(estudiante_id, boleta_origen_id)
       )
     `);
+    await client.query(`ALTER TABLE expediente_conducta_detalle
+      ADD COLUMN IF NOT EXISTS aplica_rebajo BOOLEAN NOT NULL DEFAULT true`);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_exp_conducta_est ON expediente_conducta_detalle(estudiante_id, anio, periodo)`);
     await client.query(`ALTER TABLE encargados ADD COLUMN IF NOT EXISTS cedula TEXT DEFAULT ''`);
     await client.query(`ALTER TABLE encargados ADD COLUMN IF NOT EXISTS lugar_trabajo TEXT DEFAULT ''`);
@@ -1347,7 +1349,7 @@ async function initDB() {
             END
         FROM periodos_dp pd
         LEFT JOIN anios_lectivos al ON al.anio=pd.anio
-        WHERE b.debido_proceso_id=pd.proceso_id AND pd.periodo IS NOT NULL
+        WHERE b.debido_proceso_id=pd.proceso_id AND pd.periodo IS NOT NULL AND pd.anio<2027
       `);
 
       await client.query(`
@@ -1442,6 +1444,49 @@ async function initDB() {
       `);
       await client.query(`CREATE INDEX IF NOT EXISTS idx_dphc_proceso ON dp_historial_cambios(proceso_id, fecha DESC)`);
       console.log("✅ DP: tabla dp_historial_cambios lista");
+
+      // Desde 2027 una boleta siempre pertenece al período oficial de su
+      // fecha efectiva. Aplica también a las boletas automáticas.
+      await client.query(`
+        CREATE OR REPLACE FUNCTION periodo_boleta_segun_fecha(fecha_boleta DATE)
+        RETURNS TEXT LANGUAGE SQL STABLE AS $$
+          SELECT CASE
+            WHEN fecha_boleta BETWEEN periodo_i_inicio AND periodo_i_fin THEN 'I Período'
+            WHEN fecha_boleta BETWEEN periodo_ii_inicio AND periodo_ii_fin THEN 'II Período'
+          END
+          FROM anios_lectivos
+          WHERE anio=EXTRACT(YEAR FROM fecha_boleta)::int
+            AND periodo_i_inicio<=periodo_i_fin
+            AND periodo_i_fin<periodo_ii_inicio
+            AND periodo_ii_inicio<=periodo_ii_fin
+        $$;
+
+        CREATE OR REPLACE FUNCTION fijar_periodo_boleta_conducta()
+        RETURNS TRIGGER LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.fecha>=DATE '2027-01-01' THEN
+            NEW.periodo_conducta:=periodo_boleta_segun_fecha(NEW.fecha);
+            IF NEW.periodo_conducta IS NULL THEN
+              RAISE EXCEPTION USING ERRCODE='23514', CONSTRAINT='boleta_periodo_lectivo',
+                MESSAGE='La fecha de la boleta debe estar dentro del I o II Período oficial del curso lectivo.';
+            END IF;
+          END IF;
+          RETURN NEW;
+        END;
+        $$;
+
+        DROP TRIGGER IF EXISTS fijar_periodo_boleta ON boletas_conducta;
+        CREATE TRIGGER fijar_periodo_boleta BEFORE INSERT OR UPDATE OF fecha,periodo_conducta
+          ON boletas_conducta FOR EACH ROW EXECUTE FUNCTION fijar_periodo_boleta_conducta();
+
+        WITH clasificadas AS (
+          SELECT id,periodo_boleta_segun_fecha(fecha) AS periodo
+          FROM boletas_conducta WHERE fecha>=DATE '2027-01-01'
+        )
+        UPDATE boletas_conducta b SET periodo_conducta=c.periodo
+        FROM clasificadas c WHERE b.id=c.id AND c.periodo IS NOT NULL
+          AND b.periodo_conducta IS DISTINCT FROM c.periodo;
+      `);
 
       console.log("✅ Tablas de Debidos Procesos listas");
     } catch (errDP) {
@@ -2174,6 +2219,15 @@ async function initDB() {
         updated_at    TIMESTAMP DEFAULT NOW()
       )
     `);
+    await client.query(`ALTER TABLE evaluaciones ADD COLUMN IF NOT EXISTS anio INTEGER`);
+    await client.query(`UPDATE evaluaciones ev SET anio=COALESCE(
+      (SELECT al.anio FROM anios_lectivos al
+       WHERE ev.fecha BETWEEN al.periodo_i_inicio AND al.periodo_i_fin
+          OR ev.fecha BETWEEN al.periodo_ii_inicio AND al.periodo_ii_fin
+       ORDER BY (al.anio=EXTRACT(YEAR FROM ev.fecha)::int) DESC, al.anio DESC LIMIT 1),
+      EXTRACT(YEAR FROM ev.fecha)::int) WHERE ev.anio IS NULL`);
+    await client.query(`ALTER TABLE evaluaciones ALTER COLUMN anio SET NOT NULL`);
+
     // Para tareas: fecha cuando el profe asignó la tarea. La columna `fecha`
     // se interpreta como fecha de entrega. Para los demás tipos, fecha_asignacion
     // queda en NULL.
@@ -2197,14 +2251,14 @@ async function initDB() {
         WITH grupos AS (
           SELECT
             ev.profesor_id, ev.seccion_id, ev.materia_id,
-            COALESCE(ev.subgrupo,'') AS sg, ev.periodo,
+            COALESCE(ev.subgrupo,'') AS sg, ev.periodo, ev.anio,
             s.nivel,
             COUNT(*) FILTER (WHERE ev.tipo='examen') AS cant_ex
           FROM evaluaciones ev
           JOIN secciones s ON s.id = ev.seccion_id
           WHERE ev.tipo='examen'
           GROUP BY ev.profesor_id, ev.seccion_id, ev.materia_id,
-                   COALESCE(ev.subgrupo,''), ev.periodo, s.nivel
+                   COALESCE(ev.subgrupo,''), ev.periodo, ev.anio, s.nivel
         ),
         pesos AS (
           SELECT g.*, reg.porc_pruebas
@@ -2224,14 +2278,14 @@ async function initDB() {
           AND ev.seccion_id  = p.seccion_id
           AND ev.materia_id  = p.materia_id
           AND COALESCE(ev.subgrupo,'') = p.sg
-          AND ev.periodo = p.periodo
+          AND ev.periodo = p.periodo AND ev.anio=p.anio
       `);
     } catch(e) {
       console.warn("Backfill valor_porcentual:", e.message);
     }
 
     // Índice para listar rápido por asignación
-    await client.query(`CREATE INDEX IF NOT EXISTS idx_eval_asig ON evaluaciones(profesor_id, seccion_id, materia_id, periodo)`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_eval_asig_anio ON evaluaciones(profesor_id, seccion_id, materia_id, periodo, anio)`);
 
     // Indicadores: solo para tarea/cotidiano/proyecto. Cada uno aporta puntos al total.
     await client.query(`
@@ -2302,8 +2356,17 @@ async function initDB() {
         motivo_reapertura TEXT DEFAULT NULL
       )
     `);
+    await client.query(`ALTER TABLE periodos_cerrados ADD COLUMN IF NOT EXISTS anio INTEGER`);
+    await client.query(`UPDATE periodos_cerrados pc SET anio=COALESCE(
+      (SELECT ca.anio_origen FROM cierres_anio ca
+       WHERE pc.cerrado_en<ca.aplicado_at
+         AND ca.anio_origen BETWEEN EXTRACT(YEAR FROM pc.cerrado_en)::int-1 AND EXTRACT(YEAR FROM pc.cerrado_en)::int
+       ORDER BY ca.aplicado_at LIMIT 1),
+      EXTRACT(YEAR FROM pc.cerrado_en)::int) WHERE pc.anio IS NULL`);
+    await client.query(`ALTER TABLE periodos_cerrados ALTER COLUMN anio SET NOT NULL`);
+
     // Índice parcial: solo períodos actualmente cerrados (consulta más común)
-    await client.query(`CREATE INDEX IF NOT EXISTS idx_periodo_cerrado ON periodos_cerrados(profesor_id, seccion_id, materia_id, subgrupo, periodo) WHERE reabierto_en IS NULL`);
+    await client.query(`CREATE INDEX IF NOT EXISTS idx_periodo_cerrado_anio ON periodos_cerrados(profesor_id, seccion_id, materia_id, subgrupo, periodo, anio) WHERE reabierto_en IS NULL`);
 
     // Actualizar CHECK de infracciones
     await client.query(`ALTER TABLE infracciones DROP CONSTRAINT IF EXISTS infracciones_tipo_check`);

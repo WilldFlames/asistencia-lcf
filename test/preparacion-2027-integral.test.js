@@ -24,10 +24,24 @@ test('el editor de horario expone I y II período sin ocultar la primera asignac
   assert.match(h,/\['Educación para el Hogar','Artes Industriales'\]\.includes\(a\.materia_nombre\)/);
 });
 
-test('matrícula limita repitentes a seis dentro del cupo general de 26',()=>{
+test('matrícula separa los cupos de nuevos o promovidos y repitentes desde la fecha acordada',()=>{
   const r=read('routes/matricula.js'),db=read('db.js'),h=read('public/index.html');
-  assert.match(r,/const MAX_REPITENTES = 6/);
-  assert.match(r,/repitentes_lleno:true/);
+  const vm=require('node:vm');
+  const scope={require:()=>({fechaCR:()=>'2026-12-09'}),module:{exports:{}}};
+  vm.runInNewContext(read('utils/cupos-matricula.js'),scope);
+  const {cuposSeparadosVigentes,errorCupoSeccion,MAX_CUPO,MAX_REPITENTES,MAX_NO_REPITENTES}=scope.module.exports;
+  assert.deepEqual([MAX_CUPO,MAX_NO_REPITENTES,MAX_REPITENTES],[26,20,6]);
+  assert.equal(cuposSeparadosVigentes(2027,'2026-12-08'),false);
+  assert.equal(cuposSeparadosVigentes(2027,'2026-12-09'),true);
+  assert.equal(cuposSeparadosVigentes(2026,'2026-12-09'),false);
+  const cupo={separados:true,nombre:'8-1',forzar:true};
+  assert.equal(errorCupoSeccion({...cupo,ocupados:20,repitentes:0,esRepitente:false}).no_repitentes_lleno,true);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:20,repitentes:0,esRepitente:true}),null);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:6,repitentes:6,esRepitente:true}).repitentes_lleno,true);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:6,repitentes:6,esRepitente:false}),null);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:26,repitentes:3,esRepitente:true}).llena,true);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:26,repitentes:3,esRepitente:false,mismaSeccion:true,mismaCategoria:true}),null);
+  assert.match(r,/no_repitentes_disponibles:libresNoRepitentes/);
   assert.match(r,/max_repitentes: MAX_REPITENTES/);
   assert.match(db,/repitente BOOLEAN NOT NULL DEFAULT false/);
   assert.match(h,/id="mat-repitente"/);
@@ -41,11 +55,15 @@ test('becas de matrícula alimenta un padrón por curso lectivo',()=>{
   assert.match(c,/anio===activo/);
 });
 
-test('EPI queda restringido a integrantes y a alertas desde 2027',()=>{
+test('EPI permite preparar el comité y habilita las alertas para integrantes del curso activo',()=>{
   const e=read('routes/epi.js');
-  assert.match(e,/if\(m\)\{req\.epi=m;return next\(\);\}/);
-  assert.match(e,/anio<2027/);
-  assert.match(e,/acceso:!!m/);
+  assert.match(e,/const INICIO_EPI = 2027/);
+  assert.match(e,/const anio = await obtenerAnioActivo\(\)/);
+  assert.match(e,/const configurar = usuario\.rol === "admin"/);
+  assert.match(e,/const miembroActivo = operativo && nivel!==null/);
+  assert.match(e,/if\(!epi\.miembro_activo\)/);
+  assert.match(e,/WHERE at\.anio=\$1 AND s\.nivel=\$2/);
+  assert.match(e,/WHERE at\.id=\$1 AND at\.anio=\$2 AND at\.estado NOT IN \('cerrada','eliminada'\) FOR UPDATE OF at/);
 });
 
 test('configurar año admite un segundo grupo de Inglés Conversacional',()=>{

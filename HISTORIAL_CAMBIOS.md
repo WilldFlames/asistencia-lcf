@@ -25,6 +25,11 @@ Cronología consolidada de las entregas y correcciones disponibles. Las reglas v
 | 8 de diciembre | Se habilita la elección manual de idioma y tecnología para nuevos ingresos sin registro, incluyendo Undécimo. |
 | 8 de diciembre | LCF Familias actualiza la lista de estudiantes en sesiones abiertas y muestra la matrícula confirmada de reingresos programados desde Archivo. |
 | 8 de diciembre | El resumen de Matrícula muestra las matrículas registradas por nivel de destino y año seleccionado, incluidas las confirmadas en Convocatoria y las secciones asignadas por el flujo anterior. |
+| 8 de diciembre | Cierre 2026 y activación 2027. Conserva historial académico de ambos períodos, boletas, ausencias justificadas y tardías. Calificaciones y cierres de período quedan asociados al curso. Se corrige el envío de adecuaciones al aplicar, se preservan las convocatorias confirmadas y el comedor usa las resoluciones del año activo. Las secciones de las listas se actualizan también en sesiones que ya estaban abiertas. El cierre completa subgrupos faltantes en las matrículas de sétimo a noveno para que las listas de talleres incluyan a todos los estudiantes con sección. |
+| 8 de diciembre | Continuidad de Matrícula tras el cierre. Se conservan el origen y las elecciones heredadas de quienes siguen pendientes. Las matrículas tardías y las convocatorias resueltas se incorporan a la sección del año activo y avisan al personal docente que atiende a la persona estudiante. |
+| 8 de diciembre | Conducta inicia cada curso con cero rebajos acumulados y las boletas anteriores quedan disponibles para el expediente y TES del curso de origen. Activación del trabajo del Comité EPI al aplicar 2027, con preparación administrativa previa. La resolución de Convocatoria respeta el límite del curso de origen desde 2027 al matricular 2028. |
+| 8 de diciembre | Conducta clasifica automáticamente las boletas desde 2027 por la fecha efectiva. Se validan las fechas con el calendario lectivo y el resumen anual reúne las boletas de los dos períodos. |
+| 8 de diciembre | Se programan cupos separados para las nuevas matrículas de 2027 desde el 9 de diciembre, con máximo de 20 nuevos o promovidos y 6 repitentes por sección. La pantalla muestra ambos cupos y se respetan las matrículas ya asignadas. |
 
 ## Decisiones reemplazadas
 

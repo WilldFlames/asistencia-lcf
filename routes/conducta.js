@@ -17,12 +17,13 @@ router.get("/infracciones", requireAuth, async (req, res) => {
 // ── BOLETAS DE UN ESTUDIANTE ──────────────────────────────────────────────────
 router.get("/estudiante/:id", requireAuth, exigirAccesoEstudiante(req=>req.params.id), async (req, res) => {
   const { desde, hasta } = req.query;
+  const anio = await obtenerAnioActivo();
   let sql = `
     SELECT b.*,
       i.tipo AS infraccion_tipo,
       i.puntos,
       i.descripcion AS infraccion_desc,
-      m.nombre AS materia_nombre,
+      COALESCE(m.nombre,h.materia_nombre) AS materia_nombre,
       u.nombre AS prof_nombre,
       u.primer_apellido AS prof_ap1,
       u.segundo_apellido AS prof_ap2,
@@ -35,7 +36,7 @@ router.get("/estudiante/:id", requireAuth, exigirAccesoEstudiante(req=>req.param
       ap.segundo_apellido AS apoyo_ap2,
       ap.rol AS apoyo_rol,
       dp.numero AS debido_proceso_numero,
-      dp.anio AS debido_proceso_anio
+      dp.anio AS debido_proceso_anio,h.responsable_nombre AS responsable_historico
     FROM boletas_conducta b
     JOIN infracciones i ON i.id = b.infraccion_id
     LEFT JOIN asignaciones a ON a.id = b.asignacion_id
@@ -44,11 +45,16 @@ router.get("/estudiante/:id", requireAuth, exigirAccesoEstudiante(req=>req.param
     JOIN usuarios r ON r.id = b.registrado_por
     LEFT JOIN usuarios ap ON ap.id = b.usuario_apoyo_id
     LEFT JOIN debidos_procesos dp ON dp.id = b.debido_proceso_id
+    LEFT JOIN expediente_conducta_detalle h ON h.estudiante_id=b.estudiante_id AND h.boleta_origen_id=b.id
     WHERE b.estudiante_id = $1
       AND (b.debido_proceso_id IS NULL OR dp.estado='resuelto'
         OR (dp.estado IN ('pendiente_archivo','archivado') AND dp.estado_previo_archivo='resuelto'))
   `;
   const params = [req.params.id];
+  if(!desde || !hasta){
+    params.push(anio);
+    sql += ` AND EXTRACT(YEAR FROM b.fecha)::int=$${params.length}`;
+  }
   if (desde) { params.push(desde); sql += ` AND b.fecha >= $${params.length}`; }
   if (hasta) { params.push(hasta); sql += ` AND b.fecha <= $${params.length}`; }
   sql += " ORDER BY b.fecha DESC, b.created_at DESC";
@@ -98,10 +104,20 @@ router.post("/", canManage, async (req, res) => {
   const asigFinal  = asignacion_id ? +asignacion_id : null;
   const apoyoFinal = (!asigFinal && usuario_apoyo_id) ? +usuario_apoyo_id : null;
 
-  const r = await pool.query(`
+  let r;
+  try {
+    r = await pool.query(`
     INSERT INTO boletas_conducta (estudiante_id, infraccion_id, asignacion_id, usuario_apoyo_id, registrado_por, fecha, observacion)
-    VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id
-  `, [estudiante_id, infraccion_id, asigFinal, apoyoFinal, req.session.usuario.id, fecha, observacion||""]);
+    VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id,periodo_conducta
+    `, [estudiante_id, infraccion_id, asigFinal, apoyoFinal, req.session.usuario.id, fecha, observacion||""]);
+  } catch (e) {
+    if(e.constraint==="boleta_periodo_lectivo")
+      return res.status(400).json({error:e.message});
+    if(e.code==="22007" || e.code==="22008")
+      return res.status(400).json({error:"Ingresá una fecha válida para la boleta."});
+    console.error("guardar boleta:",e.message);
+    return res.status(500).json({error:"No se pudo guardar la boleta."});
+  }
   const anioBoleta=Number(String(fecha).slice(0,4))||await obtenerAnioActivo();
   await sincronizarExpedienteConductaAbierto(estudiante_id,anioBoleta);
   await notificarEstudiante(estudiante_id, {
@@ -110,7 +126,7 @@ router.post("/", canManage, async (req, res) => {
     url: "/?app=familias&abrir=conducta",
     tag: `boleta-conducta-${r.rows[0].id}`,
   });
-  res.json({ ok: true, id: r.rows[0].id });
+  res.json({ ok: true, id: r.rows[0].id, periodo: r.rows[0].periodo_conducta });
 });
 
 // ── ELIMINAR BOLETA ───────────────────────────────────────────────────────────

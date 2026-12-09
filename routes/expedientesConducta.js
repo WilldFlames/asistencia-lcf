@@ -94,17 +94,17 @@ router.get("/listado", requireAuth, async (req,res)=>{
     if(!esAdmin(u)&&!comite&&!ids.length) return res.json({anio,puede_abrir:false,comite:false,alcance_institucional:false,miembros_comite:0,estudiantes:[]});
     const params=[anio,desdeI,hastaI,desdeII,hastaII];
     let filtro="";
-    if(ids.length){ params.push(ids); filtro=`AND e.seccion_id = ANY($${params.length}::int[])`; }
+    if(ids.length){ params.push(ids); filtro=`AND s.id = ANY($${params.length}::int[])`; }
     const r=await pool.query(`
       WITH notas AS (
         SELECT e.id,
-          GREATEST(0,100-COALESCE(SUM(i.puntos) FILTER(WHERE b.fecha BETWEEN $2 AND $3
+          GREATEST(0,100-COALESCE(SUM(i.puntos) FILTER(WHERE (b.periodo_conducta='I Período' OR (b.periodo_conducta IS NULL AND b.fecha BETWEEN $2 AND $3))
             AND (b.debido_proceso_id IS NULL OR dp.estado='resuelto'
               OR (dp.estado IN ('pendiente_archivo','archivado') AND dp.estado_previo_archivo='resuelto'))),0)) AS nota_i,
-          GREATEST(0,100-COALESCE(SUM(i.puntos) FILTER(WHERE b.fecha BETWEEN $4 AND $5
+          GREATEST(0,100-COALESCE(SUM(i.puntos) FILTER(WHERE (b.periodo_conducta='II Período' OR (b.periodo_conducta IS NULL AND b.fecha BETWEEN $4 AND $5))
             AND (b.debido_proceso_id IS NULL OR dp.estado='resuelto'
               OR (dp.estado IN ('pendiente_archivo','archivado') AND dp.estado_previo_archivo='resuelto'))),0)) AS nota_ii
-        FROM estudiantes e LEFT JOIN boletas_conducta b ON b.estudiante_id=e.id
+        FROM estudiantes e LEFT JOIN boletas_conducta b ON b.estudiante_id=e.id AND EXTRACT(YEAR FROM b.fecha)::int=$1
         LEFT JOIN debidos_procesos dp ON dp.id=b.debido_proceso_id
         LEFT JOIN infracciones i ON i.id=b.infraccion_id GROUP BY e.id
       )
@@ -119,8 +119,10 @@ router.get("/listado", requireAuth, async (req,res)=>{
         COALESCE(uf.primer_apellido,uc.primer_apellido) AS gestion_ap1,
         COALESCE(uf.segundo_apellido,uc.segundo_apellido) AS gestion_ap2,
         COALESCE(ec.cerrado_en,ult.completado_en,ec.updated_at,ec.created_at) AS ultima_gestion_en
-      FROM estudiantes e JOIN secciones s ON s.id=e.seccion_id JOIN notas n ON n.id=e.id
+      FROM estudiantes e JOIN notas n ON n.id=e.id
+      LEFT JOIN anios_lectivos al ON al.anio=$1
       LEFT JOIN expedientes_conducta_tes ec ON ec.estudiante_id=e.id AND ec.anio=$1
+      JOIN secciones s ON s.id=COALESCE(CASE WHEN al.estado='cerrado' THEN ec.seccion_id END,e.seccion_id,ec.seccion_id)
       LEFT JOIN usuarios uc ON uc.id=ec.creado_por
       LEFT JOIN LATERAL (
         SELECT p.completado_por,p.completado_en
@@ -130,6 +132,7 @@ router.get("/listado", requireAuth, async (req,res)=>{
       ) ult ON true
       LEFT JOIN usuarios uf ON uf.id=COALESCE(ec.cerrado_por,ult.completado_por)
       WHERE (e.activo=true OR ec.id IS NOT NULL) ${filtro}
+        AND (al.estado IS DISTINCT FROM 'cerrado' OR ec.id IS NOT NULL)
         AND (
           ec.estado='cerrado_aprobado'
           OR ROUND((n.nota_i+n.nota_ii)/2.0) < CASE WHEN s.nivel<=9 THEN 65 ELSE 70 END

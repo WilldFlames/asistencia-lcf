@@ -99,8 +99,8 @@ router.get("/resumen",requireAuth,requireRendimiento,asyncRoute(async(req,res)=>
     const examenesR=await pool.query(`SELECT id,nombre,fecha,puntaje_total FROM evaluaciones
       WHERE profesor_id=$1 AND seccion_id=$2 AND materia_id=$3
         AND (($4::text IS NULL AND subgrupo IS NULL) OR subgrupo=$4)
-        AND periodo=$5 AND tipo='examen' ORDER BY fecha,nombre`,
-      [a.profesor_id,a.seccion_id,a.materia_id,a.subgrupo||null,periodo]);
+        AND periodo=$5 AND anio=$6 AND tipo='examen' ORDER BY fecha,nombre`,
+      [a.profesor_id,a.seccion_id,a.materia_id,a.subgrupo||null,periodo,anio]);
     const examenes=[];
     for(const ex of examenesR.rows){
       const notas=await pool.query(`

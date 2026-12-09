@@ -102,7 +102,7 @@ async function sincronizar(anio, usuarioId, profesorFiltro=null) {
           AND ev.materia_id=c.materia_id
           AND COALESCE(ev.subgrupo,'')=COALESCE(c.subgrupo,'')
           AND ev.periodo IN ('I Período','II Período')
-          AND EXTRACT(YEAR FROM ev.fecha)=$1
+          AND ev.anio=$1
           AND (
             EXISTS(SELECT 1 FROM notas_examen nx WHERE nx.evaluacion_id=ev.id AND nx.puntos_obtenidos IS NOT NULL)
             OR EXISTS(SELECT 1 FROM notas_indicador ni WHERE ni.evaluacion_id=ev.id AND ni.puntaje IS NOT NULL)

@@ -5,6 +5,18 @@ const { requireAuth } = require("../middleware/auth");
 const { obtenerAnioActivo, obtenerCalendario, obtenerRangoPeriodo } = require("../utils/lectivo");
 const { obtenerLecciones } = require("./horarios");
 const { archivarConductaDetallada } = require("../utils/archivo-conducta");
+const { registrarAvisosMovimiento } = require("../utils/movimiento-estudiante");
+const { MAX_CUPO, MAX_REPITENTES, MAX_NO_REPITENTES, cuposSeparadosVigentes, errorCupoSeccion } = require("../utils/cupos-matricula");
+
+async function avisarMatriculaEnSeccion(db, estudianteId, anio, seccionId, seccionNombre, subgrupo) {
+  const r=await db.query(`SELECT TRIM(CONCAT_WS(' ',nombre,primer_apellido,segundo_apellido)) AS nombre
+    FROM estudiantes WHERE id=$1`,[estudianteId]);
+  const grupo=subgrupo?` · Grupo ${subgrupo}`:"";
+  return registrarAvisosMovimiento(db,{
+    seccionId,subgrupo,anio,referenciaId:estudianteId,tipo:"matricula_estudiante",
+    mensaje:`🎓 ${r.rows[0].nombre} fue matriculado en ${seccionNombre}${grupo} para el curso ${anio}.`
+  });
+}
 
 async function canAccess(req, res, next) {
   const u = req.session.usuario;
@@ -272,7 +284,7 @@ router.get("/cedula/:cedula", canAccess, async (req, res) => {
       ma.destino_borrador,ma.firmante_autorizado,ma.pago,it.condicion AS condicion_idioma_tecnologia,
       COALESCE(ma.convocatoria,false) AS convocatoria,
       COALESCE(ma.repitente,false) AS repitente,
-      ma.convocatoria_estado, ma.nivel_solicitado, ma.nivel_origen,
+      ma.convocatoria_estado, ma.nivel_solicitado, ma.nivel_origen, ma.seccion_origen_nombre,
       ma.estado AS matricula_estado_anual,
       ma.idioma AS matricula_idioma, ma.tecnologia AS matricula_tecnologia,
       ma.subgrupo AS matricula_subgrupo, ma.completada AS matricula_completada_anual
@@ -545,8 +557,11 @@ router.post("/beca-comedor", canAccess, async (req, res) => {
     clasificacion="Fuera de prioridad";    resolucion="pendiente";
   }
 
+  const client=await pool.connect();
   try {
-    const guardada=await pool.query(`
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)",[anioDestino]);
+    const guardada=await client.query(`
       INSERT INTO solicitud_beca_comedor
         (estudiante_id, cedula_estudiante, personas_hogar, tipo_vivienda, vive_con,
          ingreso_mensual, recibe_avancemos, monto_avancemos, otros_ingresos, motivos,
@@ -556,24 +571,24 @@ router.post("/beca-comedor", canAccess, async (req, res) => {
         vive_con||null, ingreso, recibe_avancemos||false, monto_avancemos||0,
         otros_ingresos||null, motivos||null, percapita, clasificacion,
         resolucion, req.session.usuario.id,anioDestino,JSON.stringify(familia)]);
-    if(estudiante_id) await pool.query(`INSERT INTO becas_comedor_anio
-      (estudiante_id,anio,estado,solicitud_id,actualizado_por) VALUES($1,$2,$3,$4,$5)
-      ON CONFLICT(estudiante_id,anio) DO UPDATE SET estado=EXCLUDED.estado,
-      solicitud_id=EXCLUDED.solicitud_id,actualizado_por=EXCLUDED.actualizado_por,updated_at=NOW()`,
-      [estudiante_id,anioDestino,resolucion,guardada.rows[0].id,req.session.usuario.id]);
+    if(estudiante_id){
+      await client.query(`INSERT INTO becas_comedor_anio
+        (estudiante_id,anio,estado,solicitud_id,actualizado_por) VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT(estudiante_id,anio) DO UPDATE SET estado=EXCLUDED.estado,
+        solicitud_id=EXCLUDED.solicitud_id,actualizado_por=EXCLUDED.actualizado_por,updated_at=NOW()`,
+        [estudiante_id,anioDestino,resolucion,guardada.rows[0].id,req.session.usuario.id]);
+      if(anioDestino===await obtenerAnioActivo(client)){
+        await client.query("UPDATE estudiantes SET becado=$1 WHERE id=$2",
+          [resolucion==="aprobado",estudiante_id]);
+      }
+    }
+    await client.query("COMMIT");
   } catch(e) {
-    console.error('beca-comedor INSERT error:', e.message);
+    await client.query("ROLLBACK");
+    console.error('beca-comedor:', e.message);
     return res.status(500).json({ error: "No se pudo guardar la solicitud: " + e.message });
-  }
-
-  // Sincronizar el campo `becado` del estudiante con la resolución actual:
-  // aprobado → becado=true; pendiente o rechazado → becado=false
-  // (antes solo marcaba a true; si la situación cambiaba, la beca quedaba pegada)
-  if(estudiante_id){
-    try {
-      if(anioDestino===await obtenerAnioActivo()) await pool.query("UPDATE estudiantes SET becado=$1 WHERE id=$2",
-        [resolucion === "aprobado", estudiante_id]);
-    } catch(e){ console.error('beca-comedor UPDATE estudiante:', e.message); }
+  } finally {
+    client.release();
   }
 
   res.json({ ok:true, percapita, clasificacion, resolucion, ingreso_mensual:ingreso, integrantes:familia });
@@ -693,14 +708,19 @@ router.post("/completar/:id", canAccess, async (req, res) => {
   let anio;
   try{
     await client.query("BEGIN");
-    const anioActivo = await obtenerAnioActivo(client);
-    anio = parseInt(req.body?.anio || req.query.anio) || anioActivo;
+    anio = parseInt(req.body?.anio || req.query.anio) || await obtenerAnioActivo(client);
     await client.query("SELECT pg_advisory_xact_lock($1)",[anio]);
+    const anioActivo = await obtenerAnioActivo(client);
     const convocatoria = req.body?.convocatoria === true;
     let nivelSolicitado = parseInt(req.body?.nivel_solicitado) || null;
     const uid = req.session.usuario.id;
-    const ficha=await client.query("SELECT archivado FROM estudiantes WHERE id=$1 FOR UPDATE",[req.params.id]);
+    const ficha=await client.query(`SELECT e.archivado,m.convocatoria,m.convocatoria_estado,m.nivel_origen
+      FROM estudiantes e LEFT JOIN matricula m ON m.estudiante_id=e.id AND m.anio=$2
+      WHERE e.id=$1 FOR UPDATE OF e`,[req.params.id,anio]);
     if(!ficha.rows.length)return res.status(404).json({error:"Estudiante no encontrado."});
+    const pendienteConvocatoria=ficha.rows[0].convocatoria && ficha.rows[0].convocatoria_estado==="pendiente";
+    if(anio===anioActivo && anio>=2027 && pendienteConvocatoria && !convocatoria)
+      return res.status(409).json({error:"Usá Resolver en la lista de Matrícula para registrar el resultado de la Convocatoria y asignar la sección.",convocatoria_pendiente:true});
     const reingreso=!!ficha.rows[0]?.archivado;
     if(reingreso && !(await permisoReingreso(req.params.id,anio,req.session.usuario,client)).puede)
       return res.status(409).json({error:"El reingreso requiere aprobación de una auxiliar.",reingreso_requerido:true});
@@ -726,7 +746,7 @@ router.post("/completar/:id", canAccess, async (req, res) => {
       if(!est.rows.length) return res.status(404).json({ error:"Estudiante no encontrado." });
       const nivelDestino = nivelSolicitado || parseInt(est.rows[0].nivel_matricula) || null;
       if(!nivelDestino) return res.status(400).json({ error:"Indique el nivel que cursaría si aprueba la convocatoria." });
-      const nivelOrigen = parseInt(est.rows[0].nivel_actual) || Math.max(7, nivelDestino - 1);
+      const nivelOrigen = ficha.rows[0].nivel_origen || parseInt(est.rows[0].nivel_actual) || Math.max(7, nivelDestino - 1);
       await client.query(`INSERT INTO matricula
         (estudiante_id,anio,seccion_id,seccion_nombre,completada,estado,confirmado_por,
          convocatoria,convocatoria_estado,nivel_solicitado,nivel_origen,
@@ -824,16 +844,6 @@ router.delete("/:id", canAccess, async (req, res) => {
 //  MATRÍCULA CON SECCIÓN POR AÑO (cupos, idioma, tecnología)
 // ═══════════════════════════════════════════════════════════════════════════
 
-const MAX_CUPO = 26; // máximo de estudiantes por sección
-const MAX_REPITENTES = 6; // incluidos dentro de los 26
-
-// Fecha/año actual en Costa Rica (UTC-6)
-function fechaCR(){
-  const ahora = new Date();
-  const offsetCR = -6 * 60;
-  const localMs = ahora.getTime() + (ahora.getTimezoneOffset() + offsetCR) * 60000;
-  return new Date(localMs).toISOString().slice(0,10);
-}
 async function anioActualCR(){ return obtenerAnioActivo(); }
 
 // Las restricciones se guardan una sola vez por pareja y año. Internamente
@@ -1102,6 +1112,7 @@ function unirEleccionAnterior(anioSql){
   return `LEFT JOIN LATERAL (
     SELECT anterior.idioma,anterior.tecnologia,
       (e.tipo_ingreso='nuevo' AND e.seccion_id IS NULL AND NOT COALESCE(e.archivado,false)
+        AND COALESCE(destino.seccion_origen_nombre,'')=''
         AND NOT EXISTS(SELECT 1 FROM matricula historial
           WHERE historial.estudiante_id=e.id AND historial.seccion_id IS NOT NULL
             AND historial.estado IS DISTINCT FROM 'eliminada')) AS nuevo_sin_seccion,
@@ -1124,12 +1135,15 @@ function unirEleccionAnterior(anioSql){
       ORDER BY anterior.anio DESC LIMIT 1
     ) anterior ON true
     LEFT JOIN secciones vigente ON vigente.id=e.seccion_id
+    LEFT JOIN matricula destino ON destino.estudiante_id=e.id AND destino.anio=${anioSql}
     CROSS JOIN LATERAL (
       SELECT CASE WHEN ${anioSql}=2027 AND anterior.anio=2026 AND anterior.nivel=10 THEN anterior.nombre
              WHEN ${anioSql}=2027 AND anterior.anio IS DISTINCT FROM 2026
-               AND EXISTS(SELECT 1 FROM anios_lectivos WHERE anio=2026 AND estado='activo')
-               THEN CASE WHEN vigente.nivel=10 THEN vigente.nombre
-                    WHEN e.archivado AND e.seccion_archivo LIKE '10-%' THEN e.seccion_archivo END
+               THEN COALESCE(NULLIF(destino.seccion_origen_nombre,''),
+                 CASE WHEN EXISTS(SELECT 1 FROM anios_lectivos WHERE anio=2026 AND estado='activo')
+                   THEN CASE WHEN vigente.nivel=10 THEN vigente.nombre
+                     WHEN e.archivado AND e.seccion_archivo LIKE '10-%' THEN e.seccion_archivo END
+                 END)
              END AS seccion,
         CASE WHEN anterior.anio=2026 AND anterior.nivel=10
              THEN COALESCE(NULLIF(BTRIM(anterior.subgrupo),''),e.subgrupo)
@@ -1236,26 +1250,60 @@ router.get("/cupos/:anio", canAccess, async (req, res) => {
   `;
   const r = await pool.query(q, [anio]);
   const MAX_SUB = 13;
-  res.json(r.rows.map(x => ({
-    ...x,
-    idioma_matricula:idiomaSeccionMatricula(x,anio),
-    tec_b:tecnologiaBSeccionMatricula(x,anio),
-    max: MAX_CUPO,
-    max_repitentes: MAX_REPITENTES,
-    max_subgrupo: MAX_SUB,
-    disponibles: Math.max(0, MAX_CUPO - x.ocupados),
-    disponibles_a: Math.max(0, MAX_SUB - x.ocupados_a),
-    disponibles_b: Math.max(0, MAX_SUB - x.ocupados_b),
-    repitentes_disponibles: Math.max(0, MAX_REPITENTES - x.repitentes),
-  })));
+  const separados=cuposSeparadosVigentes(anio);
+  res.json(r.rows.map(x => {
+    const noRepitentes=x.ocupados-x.repitentes;
+    const libres=Math.max(0,MAX_CUPO-x.ocupados);
+    const libresRepitentes=Math.min(libres,Math.max(0,MAX_REPITENTES-x.repitentes));
+    const libresNoRepitentes=separados?Math.min(libres,Math.max(0,MAX_NO_REPITENTES-noRepitentes)):libres;
+    return {
+      ...x,
+      idioma_matricula:idiomaSeccionMatricula(x,anio),
+      tec_b:tecnologiaBSeccionMatricula(x,anio),
+      max:MAX_CUPO, max_repitentes: MAX_REPITENTES, max_no_repitentes:MAX_NO_REPITENTES,
+      max_subgrupo:MAX_SUB, cupos_separados:separados, no_repitentes:noRepitentes,
+      disponibles:Math.min(libres,libresRepitentes+libresNoRepitentes),
+      disponibles_a:Math.max(0,MAX_SUB-x.ocupados_a),
+      disponibles_b:Math.max(0,MAX_SUB-x.ocupados_b),
+      repitentes_disponibles:libresRepitentes, no_repitentes_disponibles:libresNoRepitentes
+    };
+  }));
 });
+
+async function ocupacionSeccion(db,anio,esActual,seccionId,estudianteId,subgrupo){
+  const resultado=esActual
+    ? await db.query(`SELECT COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE m.repitente)::int AS repitentes,
+        COUNT(*) FILTER (WHERE CASE
+          WHEN UPPER(COALESCE(e.subgrupo,'')) IN ('A','B') THEN UPPER(e.subgrupo)
+          WHEN e.tecnologia='Inglés Conversacional' THEN 'A'
+          WHEN e.tecnologia IN ('Diseño Publicitario','Matem/AMPROSA') THEN 'B'
+          ELSE '' END=$4)::int AS subgrupo
+      FROM estudiantes e LEFT JOIN matricula m ON m.estudiante_id=e.id AND m.anio=$2
+        AND m.estado IS DISTINCT FROM 'eliminada'
+      WHERE e.seccion_id=$1 AND e.id<>$3 AND e.activo=true AND NOT COALESCE(e.archivado,false)`,
+      [seccionId,anio,estudianteId,subgrupo||""])
+    : await db.query(`SELECT COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE m.repitente)::int AS repitentes,
+        COUNT(*) FILTER (WHERE CASE
+          WHEN UPPER(COALESCE(m.subgrupo,'')) IN ('A','B') THEN UPPER(m.subgrupo)
+          WHEN m.tecnologia='Inglés Conversacional' THEN 'A'
+          WHEN m.tecnologia IN ('Diseño Publicitario','Matem/AMPROSA') THEN 'B'
+          ELSE '' END=$4)::int AS subgrupo
+      FROM matricula m JOIN estudiantes e ON e.id=m.estudiante_id
+      WHERE m.seccion_id=$1 AND m.anio=$2 AND m.estudiante_id<>$3
+        AND m.estado IS DISTINCT FROM 'eliminada'
+        AND (e.activo=true AND NOT COALESCE(e.archivado,false) OR m.reingreso_archivo=true)`,
+      [seccionId,anio,estudianteId,subgrupo||""]);
+  return resultado.rows[0];
+}
 
 // ── ASIGNAR SECCIÓN (año actual o futuro) ────────────────────────────────
 // body: { estudiante_id, anio, seccion_id, idioma, tecnologia, forzar }
 // - Año actual  → actualiza estudiantes.seccion_id directamente (comportamiento clásico)
 // - Año futuro  → guarda en la tabla matricula; NO toca la sección vigente.
 //   El cambio real ocurre con POST /aplicar/:anio al arrancar el año nuevo.
-// - Cupo máximo 26. Solo admin puede forzar por encima del cupo (forzar=true).
+// - A partir de la fecha de vigencia se aplican los cupos separados sin excepciones.
 async function asignarMatricula(req, db, quitarConvocatoria=false){
   const fallo=(status,body)=>({status,body});
   const { estudiante_id, anio, seccion_id, forzar } = req.body;
@@ -1265,12 +1313,14 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
 
   const u = req.session.usuario;
   await db.query("SELECT pg_advisory_xact_lock($1)",[a]);
-  const esActual = a === await obtenerAnioActivo(db);
+  const activo = await obtenerAnioActivo(db);
+  const esActual = a === activo;
+  const separados=cuposSeparadosVigentes(a);
   const transicion=await condicionIdiomaTec(estudiante_id,a,db);
   if(transicion.voca)return fallo(409,{error:"Estudiante marcado VOCA para este año."});
   const bloqueo=await bloqueoPendiente(estudiante_id,a,db);
   if(bloqueo) return fallo(423,{error:`MATRÍCULA RESTRINGIDA. ${bloqueo.motivo}`,matricula_restringida:true});
-  const estadoConv = await db.query(`SELECT convocatoria,convocatoria_estado,estado FROM matricula
+  const estadoConv = await db.query(`SELECT convocatoria,convocatoria_estado,estado,completada FROM matricula
     WHERE estudiante_id=$1 AND anio=$2 AND COALESCE(estado,'') <> 'eliminada'`, [estudiante_id,a]);
   if(!quitarConvocatoria && estadoConv.rows[0]?.convocatoria && estadoConv.rows[0]?.convocatoria_estado === 'pendiente'){
     return fallo(409,{
@@ -1308,7 +1358,7 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
       m.idioma AS mat_idioma,m.tecnologia AS mat_tecnologia,
       eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada,
       eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion,m.subgrupo AS mat_subgrupo,m.seccion_id AS mat_seccion,e.subgrupo AS est_subgrupo,e.seccion_id AS est_seccion,
-      origen.nivel AS nivel_actual,e.archivado,
+      origen.nivel AS nivel_actual,e.archivado,m.nivel_origen,
       COALESCE(m.repitente,false) AS repitente
     FROM estudiantes e LEFT JOIN matricula m ON m.estudiante_id=e.id AND m.anio=$2 AND m.estado IS DISTINCT FROM 'eliminada'
     LEFT JOIN secciones origen ON origen.id=e.seccion_id
@@ -1333,73 +1383,37 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
   const {idioma:idiomaEf,tecnologia:tecnologiaEf}=eleccion;
   let sub=nivelDestino>=10?subgrupoDeTecnologia(tecnologiaEf):null;
   const subPrevio=String(ficha.mat_subgrupo||'').toUpperCase();
+  const mismaSeccion=Number(esActual?ficha.est_seccion:ficha.mat_seccion)===Number(seccion_id);
+  const grupoRegistrado=String(esActual?ficha.est_subgrupo||"":subPrevio).toUpperCase();
   const talleres=a>=2027 && nivelDestino>=7 && nivelDestino<=9;
   const dobleIngles=nivelDestino>=10 && tecnologiaEf==='Inglés Conversacional' && seccion.tec_b==='Inglés Conversacional';
   if(talleres || dobleIngles){
     const grupoActual=esActual?ficha.est_subgrupo
       : subPrevio||(dobleIngles&&Number(ficha.nivel_actual)>=10?ficha.est_subgrupo:null);
-    const mismaSeccion=Number(esActual?ficha.est_seccion:ficha.mat_seccion)===Number(seccion_id);
     if(['A','B'].includes(grupoActual) && (dobleIngles || mismaSeccion)) sub=grupoActual;
     else {
       sub=await balancearSubgrupos(db,esActual,seccion_id,estudiante_id,a);
     }
   }
-  let ocupados, ocupadosSub = 0;
-  if(esActual){
-    const c = await db.query(`
-      SELECT
-        COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE CASE
-          WHEN UPPER(COALESCE(subgrupo,'')) IN ('A','B') THEN UPPER(subgrupo)
-          WHEN tecnologia='Inglés Conversacional' THEN 'A'
-          WHEN tecnologia IN ('Diseño Publicitario','Matem/AMPROSA') THEN 'B'
-          ELSE UPPER(COALESCE(subgrupo,'')) END = $3)::int AS sub_c
-      FROM estudiantes
-      WHERE seccion_id=$1 AND activo=true AND (archivado=false OR archivado IS NULL) AND id<>$2
-    `, [seccion_id, estudiante_id, (sub||'').toUpperCase()]);
-    ocupados = c.rows[0].total;
-    ocupadosSub = c.rows[0].sub_c;
-  } else {
-    const c = await db.query(`
-      SELECT
-        COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE CASE
-          WHEN UPPER(COALESCE(m.subgrupo,'')) IN ('A','B') THEN UPPER(m.subgrupo)
-          WHEN m.tecnologia='Inglés Conversacional' THEN 'A'
-          WHEN m.tecnologia IN ('Diseño Publicitario','Matem/AMPROSA') THEN 'B'
-          ELSE UPPER(COALESCE(m.subgrupo,'')) END = $4)::int AS sub_c
-      FROM matricula m JOIN estudiantes e ON e.id=m.estudiante_id
-      WHERE m.seccion_id=$1 AND m.anio=$2 AND m.estudiante_id<>$3
-        AND COALESCE(m.estado,'') <> 'eliminada'
-        AND (e.activo=true AND COALESCE(e.archivado,false)=false OR m.reingreso_archivo=true)
-    `, [seccion_id, a, estudiante_id, (sub||'').toUpperCase()]);
-    ocupados = c.rows[0].total;
-    ocupadosSub = c.rows[0].sub_c;
+  const cupo=await ocupacionSeccion(db,a,esActual,seccion_id,estudiante_id,sub);
+  const solicitaRepitencia=typeof req.body.repitente==="boolean"?req.body.repitente:ficha.repitente;
+  let repitente=solicitaRepitencia;
+  if(separados && (!mismaSeccion || solicitaRepitencia!==ficha.repitente)){
+    const origen=Number(ficha.nivel_origen || (a>activo?ficha.nivel_actual:0));
+    const resultado=estadoConv.rows[0]?.convocatoria_estado;
+    if(resultado==="reprobado" || (a>2027 && !control?.modo_informativo &&
+      ["bloqueado_limite","bloqueado_ausentismo","repite"].includes(control?.condicion))) repitente=true;
+    else if(resultado==="aprobado") repitente=false;
+    else if(origen>=7 && origen<=11 && !reingreso) repitente=nivelDestino===origen;
   }
-  if(ocupados >= MAX_CUPO && !(forzar && u.rol === "admin")){
+  const errorCupo=errorCupoSeccion({ocupados:cupo.total,repitentes:cupo.repitentes,esRepitente:repitente,
+    mismaSeccion,mismaCategoria:repitente===ficha.repitente,separados,forzar:forzar&&u.rol==="admin",nombre:secNombre});
+  if(errorCupo) return fallo(409,errorCupo);
+  const conservaSubgrupo=separados&&mismaSeccion&&grupoRegistrado===sub;
+  if(sub && cupo.subgrupo>=MAX_SUB && !conservaSubgrupo){
     return fallo(409,{
-      error: `La sección está llena (${ocupados}/${MAX_CUPO}). Solo el administrador puede forzar la matrícula por encima del cupo.`,
-      llena: true
-    });
-  }
-  const repitente=typeof req.body.repitente==='boolean'?req.body.repitente:!!ficha.repitente;
-  if(repitente){
-    const rc=esActual
-      ? await db.query(`SELECT COUNT(*)::int AS c FROM estudiantes e JOIN matricula m ON m.estudiante_id=e.id AND m.anio=$3
-          WHERE e.seccion_id=$1 AND e.id<>$2 AND e.activo=true AND COALESCE(e.archivado,false)=false AND m.repitente=true`,[seccion_id,estudiante_id,a])
-      : await db.query(`SELECT COUNT(*)::int AS c FROM matricula m JOIN estudiantes e ON e.id=m.estudiante_id
-          WHERE m.seccion_id=$1 AND m.anio=$2 AND m.estudiante_id<>$3 AND m.repitente=true
-          AND COALESCE(m.estado,'')<>'eliminada' AND (e.activo=true AND COALESCE(e.archivado,false)=false OR m.reingreso_archivo=true)`,[seccion_id,a,estudiante_id]);
-    if(Number(rc.rows[0]?.c||0)>=MAX_REPITENTES) return fallo(409,{
-      error:`La sección ${secNombre} ya tiene ${MAX_REPITENTES} estudiantes repitentes. Seleccione otra sección para distribuirlos equitativamente.`,
-      repitentes_lleno:true
-    });
-  }
-  // El máximo 13/13 es pedagógico, no un cupo administrativo forzable.
-  if(sub && ocupadosSub >= MAX_SUB){
-    return fallo(409,{
-      error: `El Grupo ${sub} de esta sección ya alcanzó el máximo obligatorio (${ocupadosSub}/${MAX_SUB}). Debe seleccionar otra sección para mantener el balance 13 A / 13 B.`,
-      subgrupo_lleno: true
+      error:`El Grupo ${sub} de esta sección alcanzó el máximo obligatorio (${cupo.subgrupo}/${MAX_SUB}). Seleccione otra sección.`,
+      subgrupo_lleno:true
     });
   }
 
@@ -1409,9 +1423,9 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
       UPDATE estudiantes SET seccion_id=$1, matricula_completada=true,activo=true,archivado=false,
         idioma = COALESCE($2, idioma),
         tecnologia = COALESCE($3, tecnologia),
-        subgrupo = COALESCE($4, subgrupo)
+        subgrupo = COALESCE($4, subgrupo), nivel_matricula=$6
       WHERE id=$5
-    `, [seccion_id, idiomaEf, tecnologiaEf, sub, estudiante_id]);
+    `, [seccion_id, idiomaEf, tecnologiaEf, sub, estudiante_id,nivelDestino]);
   }
   // En ambos casos queda registrado en la tabla matricula (historial por año)
   await db.query(`
@@ -1449,8 +1463,11 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
       ]);
   }
 
+  const ingresoEnSeccion=Number(ficha.est_seccion)!==Number(seccion_id) || reingreso || !estadoConv.rows[0]?.completada;
+  const avisosDocentes=esActual && a>=2027 && ingresoEnSeccion
+    ? await avisarMatriculaEnSeccion(db,estudiante_id,a,seccion_id,secNombre,sub) : 0;
   return {status:200,body:{ok:true,aplicado_directo:esActual,seccion_nombre:secNombre,subgrupo:sub,
-    excepcion_restriccion:!!excepcion,matricula_tardia:fueMatriculaTardia}};
+    excepcion_restriccion:!!excepcion,matricula_tardia:fueMatriculaTardia,avisos_docentes:avisosDocentes}};
 }
 
 router.post("/asignar", canAccess, async (req,res)=>{
@@ -1507,7 +1524,9 @@ router.get("/previsualizar-aplicar/:anio", requireAuth, async (req, res) => {
          AND NOT EXISTS (SELECT 1 FROM matricula mx WHERE mx.estudiante_id=e.id
            AND mx.anio=$1 AND mx.estado='eliminada')
          AND NOT EXISTS (SELECT 1 FROM matricula m WHERE m.estudiante_id=e.id AND m.anio=$1
-           AND m.seccion_id IS NOT NULL AND COALESCE(m.estado,'') <> 'eliminada')
+           AND COALESCE(m.estado,'') <> 'eliminada'
+           AND (m.seccion_id IS NOT NULL OR
+             (m.convocatoria=true AND m.convocatoria_estado='pendiente' AND (m.completada=true OR m.estado='convocatoria'))))
          AND NOT EXISTS(SELECT 1 FROM idioma_tecnologia_transicion it
            WHERE it.estudiante_id=e.id AND it.anio=$1 AND it.condicion='voca')) AS sin_matricula,
       (SELECT COUNT(*)::int FROM matricula m JOIN estudiantes e ON e.id=m.estudiante_id
@@ -1524,7 +1543,7 @@ router.get("/previsualizar-aplicar/:anio", requireAuth, async (req, res) => {
          JOIN estudiantes e ON e.id=m.estudiante_id
          WHERE sa.anio_destino=$1 AND sa.estado='guardada' AND m.completada=true
            AND COALESCE(m.estado,'') <> 'eliminada'
-           AND e.activo=true AND COALESCE(e.archivado,false)=false) AS adecuaciones_por_enviar,
+           AND (e.activo=true AND COALESCE(e.archivado,false)=false OR m.reingreso_archivo=true AND m.seccion_id IS NOT NULL)) AS adecuaciones_por_enviar,
       (SELECT COUNT(*)::int
          FROM restricciones_matricula r
          JOIN matricula ma ON ma.estudiante_id=r.estudiante_a_id AND ma.anio=r.anio
@@ -1556,8 +1575,8 @@ router.get("/previsualizar-aplicar/:anio", requireAuth, async (req, res) => {
 // 1. ARCHIVAR resumen académico del año anterior (nota por materia/período + faltas)
 //    en la tabla `expediente_academico`. Este resumen lo consultan auxiliares/admin
 //    desde el Expediente del estudiante (tab "Historial Académico").
-// 2. BORRAR los datos crudos del año anterior (asistencia diaria, evaluaciones,
-//    notas) para no acumular volumen en la BD.
+// 2. Limpiar la asistencia operativa del año anterior luego de archivarla.
+//    Las evaluaciones y sus notas se conservan en el año que les corresponde.
 // 3. Cada estudiante con matrícula+sección del año nuevo pasa a su sección.
 // 4. Los estudiantes activos SIN matrícula quedan SIN SECCIÓN.
 // 5. Se LIMPIAN los vínculos de profesor guía y orientador.
@@ -1587,6 +1606,11 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
     if(ya.rows.length){
       await client.query("ROLLBACK");
       return res.status(409).json({ error:`Las matrículas ${anio} ya fueron aplicadas. No se ejecutó ninguna limpieza adicional.` });
+    }
+
+    if(await obtenerAnioActivo(client)!==anioAnt){
+      await client.query("ROLLBACK");
+      return res.status(409).json({error:"Cambió el curso activo. Volvé a abrir la vista previa."});
     }
 
     // Una marca individual de "no puede matricular" tiene prioridad absoluta:
@@ -1637,14 +1661,28 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
     // cerrando), calculamos su promedio por período y guardamos el resumen
     // por cada estudiante activo de esa sección/subgrupo.
     const asigsR = await client.query(`
-      SELECT a.id AS asig_id, a.profesor_id, a.seccion_id, a.materia_id, a.subgrupo, a.periodo,
+      SELECT a.id AS asig_id, a.profesor_id, a.seccion_id, a.materia_id, a.subgrupo, curso.periodo,
         s.nombre AS seccion_nombre, m.nombre AS materia_nombre,
         u.primer_apellido AS prof_ap1, u.nombre AS prof_nombre
       FROM asignaciones a
       JOIN secciones s ON s.id = a.seccion_id
       JOIN materias m ON m.id = a.materia_id
       JOIN usuarios u ON u.id = a.profesor_id
-      WHERE a.anio = $1
+      CROSS JOIN LATERAL (
+        SELECT COALESCE(a.periodo,'I Período') AS periodo
+        UNION ALL
+        SELECT 'II Período'
+        WHERE COALESCE(a.periodo,'I Período')='I Período'
+          AND ($1<2027 OR m.nombre NOT IN ('Educación para el Hogar','Artes Industriales'))
+          AND NOT EXISTS (
+            SELECT 1 FROM asignaciones segunda
+            WHERE COALESCE(segunda.anio,$1)=$1 AND segunda.profesor_id=a.profesor_id
+              AND segunda.seccion_id=a.seccion_id AND segunda.materia_id=a.materia_id
+              AND COALESCE(segunda.subgrupo,'')=COALESCE(a.subgrupo,'')
+              AND segunda.periodo='II Período'
+          )
+      ) curso
+      WHERE COALESCE(a.anio,$1)=$1
     `, [anioAnt]);
 
     let archivadas = 0, saltadas = 0;
@@ -1652,7 +1690,7 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
     for(const a of asigsR.rows){
       try {
         // Calcular promedios por estudiante (usando la lógica existente)
-        const data = await calcularPromediosParaArchivo(client, a.profesor_id, a.seccion_id, a.materia_id, a.subgrupo, a.periodo);
+        const data = await calcularPromediosParaArchivo(client, a.profesor_id, a.seccion_id, a.materia_id, a.subgrupo, a.periodo,null,anioAnt);
         if(!data || !Array.isArray(data.estudiantes)){
           saltadas++;
           erroresArchivo.push(`Asignación ${a.asig_id} (${a.seccion_nombre} - ${a.materia_nombre}): no produjo un resumen válido.`);
@@ -1660,7 +1698,7 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
         }
         const profNom = `${a.prof_nombre||''} ${a.prof_ap1||''}`.trim();
         for(const est of data.estudiantes){
-          const rb = est.rubros || {};
+          const rb = est.total===null?{}:est.rubros||{};
           await client.query(`
             INSERT INTO expediente_academico (
               estudiante_id, anio, periodo, seccion_nombre, materia_nombre, profesor_nombre,
@@ -1685,11 +1723,11 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
             rb.tarea     ? rb.tarea.nota_100     : null,
             rb.examen    ? rb.examen.nota_100    : null,
             rb.proyecto  ? rb.proyecto.nota_100  : null,
-            est.asistencia ? est.asistencia.puntos_mep : null,
-            est.total || null,
+            est.asistencia?.pct ?? null,
+            est.total ?? null,
             est.asistencia ? (est.asistencia.lecciones_ausentes_injust || 0) : 0,
-            0, // ausencias_just: no está en el struct, quedaría en cero (se puede completar después si es útil)
-            0  // tardias: idem
+            est.asistencia?.lecciones_ausentes_just || 0,
+            est.asistencia?.tardias || 0
           ]);
           archivadas++;
         }
@@ -1725,16 +1763,16 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
           try {
             const data = await calcularPromediosParaArchivo(
               client, a.profesor_id, a.seccion_id, a.materia_id,
-              a.subgrupo, periodo, estudiante.id
+              a.subgrupo, periodo, estudiante.id,anioAnt
             );
             if(!data || !Array.isArray(data.estudiantes)) continue;
             const est = data.estudiantes.find(x => Number(x.estudiante_id) === Number(estudiante.id));
             if(!est) continue;
-            const rb = est.rubros || {};
+            const rb = est.total===null?{}:est.rubros||{};
             const tieneDatos = est.modo_simplificado
               ? Object.values(rb).some(r => r && r.nota_100 !== null && r.nota_100 !== undefined)
               : Object.values(rb).some(r => r && Number(r.cant_con_nota || 0) > 0);
-            if(!tieneDatos) continue;
+            if(!tieneDatos && !est.asistencia?.total_lecciones) continue;
             const profNom = `${a.prof_nombre||''} ${a.prof_ap1||''}`.trim();
             await client.query(`
               INSERT INTO expediente_academico (
@@ -1760,10 +1798,11 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
               rb.tarea ? rb.tarea.nota_100 : null,
               rb.examen ? rb.examen.nota_100 : null,
               rb.proyecto ? rb.proyecto.nota_100 : null,
-              est.asistencia ? est.asistencia.puntos_mep : null,
-              est.total || null,
+              est.asistencia?.pct ?? null,
+              est.total ?? null,
               est.asistencia ? (est.asistencia.lecciones_ausentes_injust || 0) : 0,
-              0, 0
+              est.asistencia?.lecciones_ausentes_just || 0,
+              est.asistencia?.tardias || 0
             ]);
             archivadas++;
           } catch(e) {
@@ -1786,20 +1825,26 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
     // Resumen de conducta por período/año → guardar como una "materia virtual" Conducta
     try {
       const conductaR = await client.query(`
-        SELECT b.estudiante_id, b.fecha, i.puntos, e.seccion_id, s.nombre AS seccion_nombre
+        SELECT b.estudiante_id,b.fecha::text,b.periodo_conducta,i.puntos,COALESCE(s.nombre,e.seccion_archivo) AS seccion_nombre
         FROM boletas_conducta b
         JOIN infracciones i ON i.id = b.infraccion_id
         LEFT JOIN estudiantes e ON e.id = b.estudiante_id
         LEFT JOIN secciones s ON s.id = e.seccion_id
-      `);
+        LEFT JOIN debidos_procesos dp ON dp.id=b.debido_proceso_id
+        WHERE EXTRACT(YEAR FROM b.fecha)::int=$1
+          AND (b.debido_proceso_id IS NULL OR dp.estado='resuelto'
+            OR (dp.estado IN ('pendiente_archivo','archivado') AND dp.estado_previo_archivo='resuelto'))
+      `,[anioAnt]);
       const rangosI  = await obtenerRangoPeriodo('I Período', client, anioAnt);
       const rangosII = await obtenerRangoPeriodo('II Período', client, anioAnt);
-      const enRango = (b, rg) => String(b.fecha).slice(0,10) >= rg.desde && String(b.fecha).slice(0,10) <= rg.hasta;
+      const enRango = (b,rg) => b.fecha>=rg.desde && b.fecha<=rg.hasta;
       const porEst = {};
       conductaR.rows.forEach(b => {
         if(!porEst[b.estudiante_id]) porEst[b.estudiante_id] = { I: 0, II: 0, secc: b.seccion_nombre };
-        if(enRango(b, rangosI))  porEst[b.estudiante_id].I  += (b.puntos||0);
-        if(enRango(b, rangosII)) porEst[b.estudiante_id].II += (b.puntos||0);
+        if(b.periodo_conducta==="I Período" || (!b.periodo_conducta && enRango(b,rangosI)))
+          porEst[b.estudiante_id].I+=Number(b.puntos||0);
+        if(b.periodo_conducta==="II Período" || (!b.periodo_conducta && enRango(b,rangosII)))
+          porEst[b.estudiante_id].II+=Number(b.puntos||0);
       });
       for(const [eid, dat] of Object.entries(porEst)){
         for(const [per, key] of [['I Período','I'],['II Período','II']]){
@@ -1822,19 +1867,37 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
       throw error;
     }
 
-    // ── 2. BORRAR DATOS CRUDOS DEL AÑO ANTERIOR ───────────────────────
-    // Todo ligado a asignaciones se borra en cascada al eliminar la asignación.
-    // Pero antes borro explícitamente lo que no cae por cascade para tener control:
-    //   - sesiones_asistencia y asistencia (cascade desde asignaciones)
-    //   - evaluaciones, indicadores, notas_examen, notas_indicador (cascade)
-    //   - boletas_conducta ligadas a asignaciones (cascade); las sin asignación → borrar todas
-    // Antes de limpiar las boletas operativas, conservar cada detalle para el
-    // expediente: falta, puntos, fecha, observación, materia y responsables.
-    await archivarConductaDetallada(client,{anio:anioAnt});
-    const boletasBorradas = await client.query(
-      "DELETE FROM boletas_conducta WHERE EXTRACT(YEAR FROM fecha)::int=$1 RETURNING id",
-      [anioAnt]
-    );
+    // El detalle conserva materia y responsables antes de retirar las
+    // asignaciones viejas. Las boletas originales respaldan TES y Debidos Procesos.
+    const boletasArchivadas = await archivarConductaDetallada(client,{anio:anioAnt});
+
+    // Completar subgrupos de matrículas antiguas de sétimo a noveno antes
+    // de mover al estudiante. Los grupos ya registrados tienen prioridad.
+    await client.query(`
+      UPDATE matricula m
+      SET subgrupo=CASE
+        WHEN UPPER(BTRIM(m.subgrupo)) IN ('A','B') THEN UPPER(BTRIM(m.subgrupo))
+        ELSE UPPER(BTRIM(e.subgrupo)) END
+      FROM estudiantes e,secciones s
+      WHERE m.anio=$1 AND m.estudiante_id=e.id AND m.seccion_id=s.id
+        AND s.nivel BETWEEN 7 AND 9 AND m.estado IS DISTINCT FROM 'eliminada'
+        AND (e.activo AND NOT COALESCE(e.archivado,false) OR m.reingreso_archivo AND m.completada)
+        AND (UPPER(BTRIM(m.subgrupo)) IN ('A','B') OR UPPER(BTRIM(e.subgrupo)) IN ('A','B'))
+        AND (m.subgrupo IS NULL OR m.subgrupo NOT IN ('A','B'))
+    `,[anio]);
+    const sinSubgrupo=await client.query(`
+      SELECT m.id,m.estudiante_id,m.seccion_id
+      FROM matricula m JOIN estudiantes e ON e.id=m.estudiante_id
+      JOIN secciones s ON s.id=m.seccion_id
+      WHERE m.anio=$1 AND s.nivel BETWEEN 7 AND 9 AND m.estado IS DISTINCT FROM 'eliminada'
+        AND (e.activo AND NOT COALESCE(e.archivado,false) OR m.reingreso_archivo AND m.completada)
+        AND (m.subgrupo IS NULL OR m.subgrupo NOT IN ('A','B'))
+      ORDER BY m.seccion_id,m.created_at,m.id
+    `,[anio]);
+    for(const m of sinSubgrupo.rows){
+      const subgrupo=await balancearSubgrupos(client,false,m.seccion_id,m.estudiante_id,anio);
+      await client.query("UPDATE matricula SET subgrupo=$2 WHERE id=$1",[m.id,subgrupo]);
+    }
 
     // ── 3. Estudiantes → nueva sección + idioma/tecnología/subgrupo ───
     const apl = await client.query(`
@@ -1886,12 +1949,22 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
       await client.query(`UPDATE solicitud_adecuacion SET estado='enviada',
         solicitud_comite_id=$1,updated_at=NOW() WHERE id=$2`,[solicitudComiteId,sol.id]);
       await client.query(`INSERT INTO notificaciones(usuario_id,tipo,mensaje,referencia_id,destino)
-        SELECT DISTINCT fi.usuario_id,'adecuacion', $1, $2, 'adecuaciones'
+        SELECT DISTINCT fi.usuario_id,'adecuacion', $1, $2::int, 'adecuaciones'
         FROM funciones_institucionales fi JOIN usuarios u ON u.id=fi.usuario_id
         WHERE fi.tipo='comite_apoyo' AND u.activo=true`,
         [`🧩 Nueva solicitud de adecuación de matrícula: ${sol.estudiante_nombre}.`,solicitudComiteId]);
       adecuacionesEnviadas++;
     }
+
+    // Guardar el origen de las convocatorias que siguen en espera antes
+    // de quitar su sección vigente. Conserva la elección heredada de décimo.
+    await client.query(`UPDATE matricula m
+      SET seccion_origen_nombre=COALESCE(NULLIF(m.seccion_origen_nombre,''),s.nombre),
+          nivel_origen=COALESCE(m.nivel_origen,s.nivel)
+      FROM estudiantes e JOIN secciones s ON s.id=e.seccion_id
+      WHERE m.anio=$1 AND m.estudiante_id=e.id AND m.seccion_id IS NULL
+        AND m.completada AND m.convocatoria AND m.convocatoria_estado='pendiente'
+        AND m.estado IS DISTINCT FROM 'eliminada'`,[anio]);
 
     // ── 4. Activos sin matrícula → lista anual de espera ──────────────
     // Para 2026→2027 no se hereda ningún bloqueo académico de Convocatoria:
@@ -1899,9 +1972,9 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
     // sí se preservarán los estados de convocatoria que correspondan.
     await client.query(`
       INSERT INTO matricula(estudiante_id,anio,seccion_id,seccion_nombre,seccion_origen_nombre,
-        completada,estado,pendiente_desde,confirmado_por,convocatoria,convocatoria_estado)
+        completada,estado,pendiente_desde,confirmado_por,convocatoria,convocatoria_estado,nivel_origen)
       SELECT e.id,$1,NULL,'',COALESCE(s.nombre,''),false,'pendiente_matricula',NOW(),$3,
-        false,NULL
+        false,NULL,s.nivel
       FROM estudiantes e LEFT JOIN secciones s ON s.id=e.seccion_id
       WHERE e.activo=true AND COALESCE(e.archivado,false)=false
         AND NOT EXISTS(SELECT 1 FROM idioma_tecnologia_transicion it
@@ -1911,7 +1984,8 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
         AND NOT EXISTS (SELECT 1 FROM matricula mx WHERE mx.estudiante_id=e.id AND mx.anio=$1
           AND mx.seccion_id IS NOT NULL AND COALESCE(mx.estado,'')<>'eliminada')
       ON CONFLICT(estudiante_id,anio) DO UPDATE SET
-        seccion_origen_nombre=CASE WHEN matricula.seccion_origen_nombre='' THEN EXCLUDED.seccion_origen_nombre ELSE matricula.seccion_origen_nombre END,
+        seccion_origen_nombre=COALESCE(NULLIF(matricula.seccion_origen_nombre,''),EXCLUDED.seccion_origen_nombre),
+        nivel_origen=COALESCE(matricula.nivel_origen,EXCLUDED.nivel_origen),
         pendiente_desde=COALESCE(matricula.pendiente_desde,NOW()), completada=false,
         estado=CASE WHEN $2::boolean AND NOT EXISTS(SELECT 1 FROM idioma_tecnologia_transicion it
           WHERE it.estudiante_id=matricula.estudiante_id AND it.anio=$1 AND it.condicion IN ('convo','aplazado')) THEN 'pendiente_matricula'
@@ -1926,13 +2000,29 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
         AND matricula.convocatoria IS TRUE AND matricula.convocatoria_estado IS NOT DISTINCT FROM 'pendiente')
     `,[anio,anioAnt<=2026,u.id]);
 
-    const sinMat = await client.query(`
+    await client.query(`
       UPDATE estudiantes SET seccion_id = NULL, matricula_completada=false
       WHERE activo = true AND (archivado = false OR archivado IS NULL)
         AND id NOT IN (SELECT estudiante_id FROM matricula WHERE anio = $1
           AND seccion_id IS NOT NULL AND COALESCE(estado,'') <> 'eliminada')
-      RETURNING id
     `, [anio]);
+    const espera=await client.query(`SELECT
+      COUNT(*) FILTER (WHERE m.estado='pendiente_matricula')::int AS pendientes,
+      COUNT(*) FILTER (WHERE m.convocatoria AND m.convocatoria_estado='pendiente')::int AS convocatorias
+      FROM matricula m JOIN estudiantes e ON e.id=m.estudiante_id
+      WHERE m.anio=$1 AND m.seccion_id IS NULL AND m.estado IS DISTINCT FROM 'eliminada'
+        AND (e.activo=true AND COALESCE(e.archivado,false)=false OR m.reingreso_archivo AND m.completada)
+        AND NOT EXISTS(SELECT 1 FROM idioma_tecnologia_transicion it
+          WHERE it.anio=m.anio AND it.estudiante_id=e.id AND it.condicion='voca')`,[anio]);
+    const {pendientes,convocatorias}=espera.rows[0];
+
+    // Guardar becas antiguas que solo tenían el indicador global y preparar
+    // el indicador operativo con las resoluciones del nuevo curso.
+    await client.query(`INSERT INTO becas_comedor_anio(estudiante_id,anio,estado,actualizado_por)
+      SELECT id,$1,'aprobado',$2 FROM estudiantes WHERE becado IS TRUE
+      ON CONFLICT(estudiante_id,anio) DO NOTHING`,[anioAnt,u.id]);
+    await client.query(`UPDATE estudiantes e SET becado=EXISTS(
+        SELECT 1 FROM becas_comedor_anio b WHERE b.estudiante_id=e.id AND b.anio=$1 AND b.estado='aprobado')`,[anio]);
 
     // ── 5. Limpiar guía y orientador ──────────────────────────────────
     await client.query("DELETE FROM seccion_guia");
@@ -1956,7 +2046,7 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
     );
 
     // ── 6. BORRAR asignaciones del año anterior (cascade borra sesiones,
-    //         notas, evaluaciones ligadas). Las del año NUEVO que el admin
+    //         y notas simplificadas ligadas). Las del año NUEVO que el admin
     //         haya preparado quedan intactas para que los profes arranquen
     //         febrero con todo listo. ─────────────────────────────────────
     const asigBorradas = await client.query(
@@ -1973,9 +2063,9 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
     await client.query(`UPDATE anios_lectivos SET estado='activo',aplicado_at=NOW(),aplicado_por=$2,updated_at=NOW()
       WHERE anio=$1`, [anio,u.id]);
     const resumenCierre = {
-      aplicados: apl.rows.length, sin_seccion: sinMat.rows.length,
+      aplicados: apl.rows.length, sin_seccion: pendientes, convocatoria_pendiente:convocatorias,
       asignaciones_borradas: asigBorradas.rows.length,
-      boletas_borradas: boletasBorradas.rows.length,
+      boletas_borradas: 0, boletas_archivadas: boletasArchivadas,
       bloques_horario_borrados: bloquesHorarioBorrados.rows.length,
       resumenes_archivados: archivadas, resumenes_saltados: saltadas,
       adecuaciones_enviadas: adecuacionesEnviadas
@@ -1987,14 +2077,14 @@ router.post("/aplicar/:anio", requireAuth, async (req, res) => {
     res.json({
       ok: true,
       aplicados: apl.rows.length,
-      sin_seccion: sinMat.rows.length,
+      sin_seccion: pendientes, convocatoria_pendiente:convocatorias,
       guias_limpiadas: 0,
       orientadores_limpiados: 0,
       guias_aplicadas: guiaAplicada.rows.length,
       orientadores_aplicados: oriAplicada.rows.length,
       asignaciones_borradas: asigBorradas.rows.length,
       asignaciones_nuevas_preparadas: asigNuevas.rows[0].c,
-      boletas_borradas: boletasBorradas.rows.length,
+      boletas_borradas: 0, boletas_archivadas: boletasArchivadas,
       horarios_borrados: horBorrados.rows.length,
       bloques_horario_borrados: bloquesHorarioBorrados.rows.length,
       resumenes_archivados: archivadas,
@@ -2051,7 +2141,20 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(409).json({ error:"Solo se pueden resolver estudiantes que estén en convocatoria pendiente." });
     }
+    // Los resultados de 2026 son informativos. Al resolver una matrícula
+    // desde 2028 se respeta la decisión oficial del curso de origen.
+    if((anio-1)>=2027){
+      const control=await client.query(`SELECT condicion,nivel,modo_informativo FROM convocatoria_expedientes
+        WHERE estudiante_id=$1 AND anio=$2`,[estudianteId,anio-1]);
+      const oficial=control.rows[0];
+      if(oficial && !oficial.modo_informativo && resultado==="aprobado" &&
+        ["bloqueado_limite","bloqueado_ausentismo","repite"].includes(oficial.condicion)){
+        await client.query("ROLLBACK");
+        return res.status(409).json({error:`El expediente de ${anio-1} indica que debe repetir ${oficial.nivel}.°.`,repite_nivel:oficial.nivel});
+      }
+    }
     const nivelDestino = resultado === "aprobado" ? parseInt(m.nivel_solicitado) : parseInt(m.nivel_origen);
+    const repitente=resultado==="reprobado" || m.repitente===true;
     if(!nivelDestino){ await client.query("ROLLBACK"); return res.status(409).json({ error:"La matrícula no conserva el nivel necesario para resolver la convocatoria." }); }
     const seccion=await seccionDestinoMatricula(client,seccionId,anio);
     if(!seccion || Number(seccion.nivel)!==nivelDestino){
@@ -2063,7 +2166,7 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(423).json({error:`MATRÍCULA RESTRINGIDA. ${bloqueo.motivo}`,matricula_restringida:true});
     }
-    const esActual = anio === await anioActualCR();
+    const esActual = anio === await obtenerAnioActivo(client);
     const incompatibles = await conflictosEnSeccion(estudianteId,anio,seccionId,esActual,client);
     const excepcion=incompatibles.length
       ? await excepcionAprobada(estudianteId,anio,seccionId,incompatibles,client) : null;
@@ -2085,50 +2188,25 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
     let subgrupoEf=nivelDestino>=10?subgrupoDeTecnologia(tecnologiaEf):null;
     if((anio>=2027 && nivelDestino<10) || (tecnologiaEf==="Inglés Conversacional"&&seccion.tec_b==="Inglés Conversacional"))
       subgrupoEf=await balancearSubgrupos(client,esActual,seccionId,estudianteId,anio);
-    const cupo = esActual
-      ? await client.query(`SELECT COUNT(*)::int AS c,
-          COUNT(*) FILTER(WHERE COALESCE(mx.repitente,false)=true)::int AS rep_c,
-          COUNT(*) FILTER (WHERE CASE
-            WHEN UPPER(COALESCE(e.subgrupo,'')) IN ('A','B') THEN UPPER(e.subgrupo)
-            WHEN e.tecnologia='Inglés Conversacional' THEN 'A'
-            WHEN e.tecnologia IN ('Diseño Publicitario','Matem/AMPROSA') THEN 'B'
-            ELSE '' END=$3)::int AS sub_c
-          FROM estudiantes e LEFT JOIN matricula mx ON mx.estudiante_id=e.id AND mx.anio=$4
-          WHERE e.seccion_id=$1 AND e.activo=true
-          AND COALESCE(e.archivado,false)=false AND e.id<>$2`,
-          [seccionId,estudianteId,String(subgrupoEf||'').toUpperCase(),anio])
-      : await client.query(`SELECT COUNT(*)::int AS c,
-          COUNT(*) FILTER(WHERE COALESCE(m.repitente,false)=true)::int AS rep_c,
-          COUNT(*) FILTER (WHERE CASE
-            WHEN UPPER(COALESCE(m.subgrupo,'')) IN ('A','B') THEN UPPER(m.subgrupo)
-            WHEN m.tecnologia='Inglés Conversacional' THEN 'A'
-            WHEN m.tecnologia IN ('Diseño Publicitario','Matem/AMPROSA') THEN 'B'
-            ELSE UPPER(COALESCE(m.subgrupo,'')) END=$4)::int AS sub_c
-          FROM matricula m JOIN estudiantes e ON e.id=m.estudiante_id
-          WHERE m.seccion_id=$1 AND m.anio=$2 AND m.estudiante_id<>$3
-            AND COALESCE(m.estado,'') <> 'eliminada'
-            AND (e.activo=true AND COALESCE(e.archivado,false)=false OR m.reingreso_archivo=true)`,
-          [seccionId,anio,estudianteId,String(subgrupoEf||'').toUpperCase()]);
-    if(cupo.rows[0].c >= MAX_CUPO && !forzar){
+    const cupo=await ocupacionSeccion(client,anio,esActual,seccionId,estudianteId,subgrupoEf);
+    const errorCupo=errorCupoSeccion({ocupados:cupo.total,repitentes:cupo.repitentes,esRepitente:repitente,
+      separados:cuposSeparadosVigentes(anio),forzar,nombre:seccion.nombre});
+    if(errorCupo){
       await client.query("ROLLBACK");
-      return res.status(409).json({ error:`La sección está llena (${cupo.rows[0].c}/${MAX_CUPO}). Seleccione otra sección.`, llena:true });
+      return res.status(409).json(errorCupo);
     }
-    if(m.repitente&&Number(cupo.rows[0].rep_c||0)>=MAX_REPITENTES){
-      await client.query('ROLLBACK');
-      return res.status(409).json({error:`La sección ya tiene ${MAX_REPITENTES} estudiantes repitentes. Seleccione otra sección.`,repitentes_lleno:true});
-    }
-    if(subgrupoEf && cupo.rows[0].sub_c >= 13){
+    if(subgrupoEf && cupo.subgrupo>=13){
       await client.query("ROLLBACK");
-      return res.status(409).json({ error:`El Grupo ${subgrupoEf} de esa sección alcanzó el máximo obligatorio (${cupo.rows[0].sub_c}/13). Seleccione otra sección para conservar el balance 13 A / 13 B.`, subgrupo_lleno:true });
+      return res.status(409).json({error:`El Grupo ${subgrupoEf} de esa sección alcanzó el máximo obligatorio (${cupo.subgrupo}/13). Seleccione otra sección.`,subgrupo_lleno:true});
     }
     const estado = resultado === "aprobado" ? "convocatoria_aprobada" : "convocatoria_reprobada";
     await client.query(`UPDATE matricula SET seccion_id=$1,seccion_nombre=$2,
       estado=$3,completada=true,convocatoria_estado=$4,
       idioma=COALESCE($5,idioma),tecnologia=COALESCE($6,tecnologia),subgrupo=COALESCE($7,subgrupo),
-      convocatoria_resuelta_por=$8,convocatoria_resuelta_at=NOW(),destino_borrador=NULL
+      convocatoria_resuelta_por=$8,convocatoria_resuelta_at=NOW(),destino_borrador=NULL,repitente=$11
       WHERE estudiante_id=$9 AND anio=$10`,
       [seccionId,seccion.nombre,estado,resultado,idiomaEf,tecnologiaEf,subgrupoEf,
-       req.session.usuario.id,estudianteId,anio]);
+       req.session.usuario.id,estudianteId,anio,repitente]);
     if(esActual){
       await client.query(`UPDATE estudiantes SET seccion_id=$1,nivel_matricula=$2,activo=true,archivado=false,
         idioma=COALESCE($3,idioma),tecnologia=COALESCE($4,tecnologia),
@@ -2141,8 +2219,11 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
       [estudianteId,`${resultado} - ${seccion.nombre}`,
        resultado === "aprobado" ? `Avanza al nivel ${nivelDestino}` : `Permanece en el nivel ${nivelDestino}`,
        req.session.usuario.id]);
+    const avisosDocentes=esActual && anio>=2027
+      ? await avisarMatriculaEnSeccion(client,estudianteId,anio,seccionId,seccion.nombre,subgrupoEf) : 0;
     await client.query("COMMIT");
-    res.json({ ok:true,resultado,nivel:nivelDestino,seccion_id:seccionId,seccion_nombre:seccion.nombre });
+    res.json({ ok:true,resultado,nivel:nivelDestino,seccion_id:seccionId,seccion_nombre:seccion.nombre,
+      aplicado_directo:esActual,avisos_docentes:avisosDocentes });
   } catch(e) {
     try{ await client.query("ROLLBACK"); }catch{}
     console.error("Resolver convocatoria:",e);

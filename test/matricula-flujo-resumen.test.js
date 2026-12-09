@@ -156,7 +156,7 @@ test("la matrícula serializa el cierre por año y alterna talleres respetando l
     if(g==="A")a++;else b++;
   }
   assert.deepEqual(secuencia,["A","B","A","B","A","B"]);
-  assert.match(matricula,/async function asignarMatricula[\s\S]*?pg_advisory_xact_lock\(\$1\)[\s\S]*?ocupadosSub/);
+  assert.match(matricula,/async function asignarMatricula[\s\S]*?pg_advisory_xact_lock\(\$1\)[\s\S]*?ocupacionSeccion\(db,a,esActual/);
   assert.match(frontend,/imprimirCartaHorarioMatricula\(matEstId,matAnio,true\)/);
 });
 
@@ -166,7 +166,10 @@ test("la beca calcula los ingresos de cada persona incluso cuando alguno es cero
   const consultas=[];
   const beca=vm.runInNewContext(`(${ruta})`,{
     obtenerAnioActivo:async()=>2026,
-    pool:{query:async (sql,params)=>{consultas.push({sql,params});return {rows:[{id:7}]};}},
+    pool:{connect:async()=>({
+      query:async (sql,params)=>{consultas.push({sql,params});return {rows:[{id:7}]};},
+      release(){}
+    })},
   });
   let resultado;
   await beca({session:{usuario:{id:1}},body:{
@@ -175,8 +178,10 @@ test("la beca calcula los ingresos de cada persona incluso cuando alguno es cero
   }},{json:r=>{resultado=r;}});
   assert.equal(resultado.ingreso_mensual,140000.75);
   assert.equal(resultado.percapita,70000.375);
-  assert.equal(JSON.parse(consultas[0].params[15]).length,2);
-  assert.match(consultas[1].sql,/INSERT INTO becas_comedor_anio/);
+  assert.equal(JSON.parse(consultas.find(c=>c.sql.includes("INSERT INTO solicitud_beca_comedor")).params[15]).length,2);
+  assert.equal(consultas.at(-1).sql,"COMMIT");
+  assert.ok(consultas.some(c=>c.sql.includes("INSERT INTO becas_comedor_anio") && c.params[1]===2027));
+  assert.ok(!consultas.some(c=>c.sql.includes("UPDATE estudiantes SET becado")));
 });
 
 test("la nueva beca calcula el per cápita a partir del total mensual",async()=>{
@@ -185,7 +190,10 @@ test("la nueva beca calcula el per cápita a partir del total mensual",async()=>
   const consultas=[];
   const beca=vm.runInNewContext(`(${ruta})`,{
     obtenerAnioActivo:async()=>2026,
-    pool:{query:async (sql,params)=>{consultas.push({sql,params});return {rows:[{id:7}]};}},
+    pool:{connect:async()=>({
+      query:async (sql,params)=>{consultas.push({sql,params});return {rows:[{id:7}]};},
+      release(){}
+    })},
   });
   let resultado;
   await beca({session:{usuario:{id:1}},body:{
@@ -194,7 +202,7 @@ test("la nueva beca calcula el per cápita a partir del total mensual",async()=>
   assert.equal(resultado.ingreso_mensual,300000.8);
   assert.equal(resultado.percapita,75000.2);
   assert.equal(resultado.resolucion,"aprobado");
-  assert.equal(consultas[0].params[15],"[]");
+  assert.equal(consultas.find(c=>c.sql.includes("INSERT INTO solicitud_beca_comedor")).params[15],"[]");
 });
 
 test("solicitud de matrícula llega pendiente al Comité de Apoyo al aplicar el año",()=>{

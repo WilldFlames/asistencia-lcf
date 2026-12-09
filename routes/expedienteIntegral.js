@@ -100,7 +100,9 @@ router.post("/generar",async(req,res)=>{
         WHERE a.estudiante_id=$1 GROUP BY EXTRACT(YEAR FROM sa.fecha),m.nombre ORDER BY anio DESC,m.nombre`,[estudianteId]),
       pool.query(`SELECT b.id,b.fecha,i.tipo,i.puntos,i.descripcion,b.observacion,m.nombre AS materia,${nombreUsuario("u")} AS registrado_por_nombre
         FROM boletas_conducta b JOIN infracciones i ON i.id=b.infraccion_id LEFT JOIN asignaciones asi ON asi.id=b.asignacion_id LEFT JOIN materias m ON m.id=asi.materia_id LEFT JOIN usuarios u ON u.id=b.registrado_por
-        WHERE b.estudiante_id=$1 ORDER BY b.fecha DESC,b.id DESC`,[estudianteId]),
+        WHERE b.estudiante_id=$1 AND NOT EXISTS(SELECT 1 FROM expediente_conducta_detalle h
+          WHERE h.estudiante_id=b.estudiante_id AND h.boleta_origen_id=b.id)
+        ORDER BY b.fecha DESC,b.id DESC`,[estudianteId]),
       pool.query(`SELECT * FROM expediente_conducta_detalle WHERE estudiante_id=$1 ORDER BY anio DESC,fecha DESC,id DESC`,[estudianteId]),
       pool.query(`SELECT dp.*,${nombreUsuario("ui")} AS iniciado_por_nombre,${nombreUsuario("uf")} AS finalizado_por_nombre FROM debidos_procesos dp LEFT JOIN usuarios ui ON ui.id=dp.iniciado_por LEFT JOIN usuarios uf ON uf.id=dp.finalizado_por WHERE dp.estudiante_id=$1 ORDER BY dp.anio DESC,dp.numero DESC`,[estudianteId]),
       pool.query(`SELECT p.*,pp.rol,${nombreUsuario("ui")} AS iniciado_por_nombre,${nombreUsuario("uf")} AS finalizado_por_nombre FROM protocolo_personas pp JOIN protocolos p ON p.id=pp.protocolo_id LEFT JOIN usuarios ui ON ui.id=p.iniciado_por LEFT JOIN usuarios uf ON uf.id=p.finalizado_por WHERE pp.estudiante_id=$1 ORDER BY p.anio DESC,p.numero DESC`,[estudianteId]),

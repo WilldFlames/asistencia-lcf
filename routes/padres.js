@@ -687,7 +687,10 @@ router.get("/hijo/:id/conducta", requirePadre, hijoDelPadre, async (req, res) =>
       JOIN infracciones i ON i.id = b.infraccion_id
       LEFT JOIN asignaciones a ON a.id = b.asignacion_id
       LEFT JOIN materias m ON m.id = a.materia_id
+      LEFT JOIN debidos_procesos dp ON dp.id=b.debido_proceso_id
       WHERE b.estudiante_id = $1
+        AND (b.debido_proceso_id IS NULL OR dp.estado='resuelto'
+          OR (dp.estado IN ('pendiente_archivo','archivado') AND dp.estado_previo_archivo='resuelto'))
     `;
     if(desde){ params.push(desde); sql += ` AND b.fecha >= $${params.length}`; }
     if(hasta){ params.push(hasta); sql += ` AND b.fecha <= $${params.length}`; }

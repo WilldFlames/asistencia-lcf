@@ -101,14 +101,16 @@ router.post("/escaneo", canRegistrar, async (req, res) => {
   const { cedula } = req.body;
   if(!cedula) return res.status(400).json({ error:"Cédula requerida" });
   const fecha = fechaCR();   // ← Fecha Costa Rica
-  const hora  = horaCR();    // ← Hora Costa Rica
+  const hora  = horaCR();
+  const anio=await obtenerAnioActivo();
 
   const estR = await pool.query(`
-    SELECT e.*, s.nombre AS seccion_nombre
+    SELECT e.*,COALESCE(b.estado='aprobado',e.becado) AS becado,s.nombre AS seccion_nombre
     FROM estudiantes e
     LEFT JOIN secciones s ON s.id=e.seccion_id
+    LEFT JOIN becas_comedor_anio b ON b.estudiante_id=e.id AND b.anio=$2
     WHERE e.cedula=$1 AND e.activo=true AND (e.archivado=false OR e.archivado IS NULL)
-  `, [cedula.trim()]);
+  `, [cedula.trim(),anio]);
 
   if(!estR.rows.length) return res.status(404).json({ error:"Estudiante no encontrado en el sistema" });
   const est = estR.rows[0];
@@ -136,8 +138,8 @@ router.get("/stats/:fecha", requireAuth, async (req, res) => {
   const r = await pool.query(`
     SELECT
       COUNT(*) AS total,
-      COUNT(CASE WHEN e.becado THEN 1 END) AS becados,
-      COUNT(CASE WHEN NOT e.becado THEN 1 END) AS regulares
+      COUNT(*) FILTER (WHERE ca.tipo='becado') AS becados,
+      COUNT(*) FILTER (WHERE ca.tipo='regular') AS regulares
     FROM comedor_asistencia ca
     JOIN estudiantes e ON e.id=ca.estudiante_id
     WHERE ca.fecha=$1
@@ -148,7 +150,7 @@ router.get("/stats/:fecha", requireAuth, async (req, res) => {
 // ── ASISTENCIA DEL DÍA COMPLETA (reporte) ───────────────────────────
 router.get("/asistencia/:fecha", requireAuth, async (req, res) => {
   const r = await pool.query(`
-    SELECT ca.*, e.nombre, e.primer_apellido, e.segundo_apellido, e.cedula, e.becado,
+    SELECT ca.*, e.nombre, e.primer_apellido, e.segundo_apellido, e.cedula, ca.tipo='becado' AS becado,
       s.nombre AS seccion_nombre
     FROM comedor_asistencia ca
     JOIN estudiantes e ON e.id=ca.estudiante_id
@@ -165,8 +167,8 @@ router.get("/reporte", requireComedor, async (req, res) => {
   if(!desde||!hasta) return res.status(400).json({ error:"Fechas requeridas" });
   const resumen = await pool.query(`
     SELECT ca.fecha,
-      COUNT(CASE WHEN e.becado THEN 1 END) AS becados,
-      COUNT(CASE WHEN NOT e.becado THEN 1 END) AS regulares,
+      COUNT(*) FILTER (WHERE ca.tipo='becado') AS becados,
+      COUNT(*) FILTER (WHERE ca.tipo='regular') AS regulares,
       COUNT(*) AS total
     FROM comedor_asistencia ca
     JOIN estudiantes e ON e.id=ca.estudiante_id

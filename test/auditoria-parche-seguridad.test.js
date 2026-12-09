@@ -7,7 +7,7 @@ const leer=f=>fs.readFileSync(path.join(__dirname,"..",f),"utf8");
 test("el cierre anual no borra datos si falla cualquier archivo",()=>{
   const src=leer("routes/matricula.js");
   const control=src.indexOf("if(erroresArchivo.length)");
-  const borrado=src.indexOf("DELETE FROM boletas_conducta",control);
+  const borrado=src.indexOf("DELETE FROM asignaciones",control);
   assert.ok(control>0 && borrado>control);
   assert.match(src,/No se borró ningún dato/);
   assert.match(src,/res\.status\(e\.status \|\| 500\)/);

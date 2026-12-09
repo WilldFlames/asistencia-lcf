@@ -53,3 +53,37 @@ test("Portería notifica movimientos y la sesión móvil se renueva por activida
   assert.match(server, /rolling:\s*true/);
   assert.match(server, /maxAge:\s*30 \* 24 \* 60 \* 60 \* 1000/);
 });
+
+test("el período de una boleta se fija con la fecha oficial desde 2027", () => {
+  const ui = leer("public/index.html");
+  const db = leer("db.js");
+  const conducta = leer("routes/conducta.js");
+  assert.match(db, /IF NEW\.fecha>=DATE '2027-01-01' THEN/);
+  assert.match(db, /NEW\.periodo_conducta:=periodo_boleta_segun_fecha\(NEW\.fecha\)/);
+  assert.match(db, /BEFORE INSERT OR UPDATE OF fecha,periodo_conducta\s+ON boletas_conducta/);
+  assert.match(conducta, /e\.constraint==="boleta_periodo_lectivo"/);
+  assert.match(ui, /if\(boleta\.periodo\) document\.getElementById\("cond-periodo"\)\.value=boleta\.periodo/);
+
+  const vm = require("node:vm");
+  const funcion = ui.match(/function mostrarPeriodoBoleta\(\)\{[\s\S]*?\n\}/)[0];
+  const fecha = { value: "" };
+  const aviso = { textContent: "" };
+  const mostrar = vm.runInNewContext(`(${funcion})`,{
+    ANIO_LECTIVO_ACTIVO:2027,
+    CALENDARIO_LECTIVO:{
+      periodo_i_inicio:"2027-02-09",periodo_i_fin:"2027-06-30",
+      periodo_ii_inicio:"2027-07-10",periodo_ii_fin:"2027-12-09"
+    },
+    document:{getElementById:id=>id==="cond-fecha"?fecha:aviso}
+  });
+  for(const [entrada,esperado] of [
+    ["2027-06-30","Se registrará en el I Período."],
+    ["2027-07-05","Elegí una fecha dentro del I o II Período oficial."],
+    ["2027-07-10","Se registrará en el II Período."],
+    ["2026-07-10",""]
+  ]){
+    fecha.value=entrada;
+    mostrar();
+    assert.equal(aviso.textContent,esperado);
+  }
+});
