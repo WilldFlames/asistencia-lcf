@@ -38,6 +38,10 @@ test('matrícula separa los cupos de nuevos o promovidos y repitentes desde la f
   assert.equal(errorCupoSeccion({...cupo,ocupados:20,repitentes:0,esRepitente:false}).no_repitentes_lleno,true);
   assert.equal(errorCupoSeccion({...cupo,ocupados:20,repitentes:0,esRepitente:true}),null);
   assert.equal(errorCupoSeccion({...cupo,ocupados:6,repitentes:6,esRepitente:true}).repitentes_lleno,true);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:6,repitentes:6,esRepitente:true,autorizarRepitentes:true}),null);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:6,repitentes:6,esRepitente:true,autorizarRepitentes:"true"}).repitentes_lleno,true);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:26,repitentes:6,esRepitente:true,autorizarRepitentes:true}).llena,true);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:20,repitentes:0,esRepitente:false,autorizarRepitentes:true}).no_repitentes_lleno,true);
   assert.equal(errorCupoSeccion({...cupo,ocupados:6,repitentes:6,esRepitente:false}),null);
   assert.equal(errorCupoSeccion({...cupo,ocupados:26,repitentes:3,esRepitente:true}).llena,true);
   assert.equal(errorCupoSeccion({...cupo,ocupados:26,repitentes:3,esRepitente:false,mismaSeccion:true,mismaCategoria:true}),null);
@@ -78,4 +82,28 @@ test('administración puede reabrir paso 2 conservando borradores posteriores',(
   assert.match(r,/confirmar_posteriores/);
   assert.match(r,/WHERE expediente_id=\$1 AND paso>=2/);
   assert.match(r,/DELETE FROM expedientes_conducta_aprobaciones/);
+});
+
+test('la autorización de repitentes requiere confirmación de Administración y queda en el historial',async()=>{
+  const ruta=read('routes/matricula.js'),html=read('public/index.html');
+  assert.equal((ruta.match(/const autorizarRepitentes=esAdmin&&req\.body\.autorizar_cupo_repitente===true/g)||[]).length,2);
+  assert.match(ruta,/'excepcion_cupo_repitentes'/);
+  const fuente=html.match(/async function guardarConExcepcionRepitente\(url,datos\)\{[\s\S]*?\n\}/)[0];
+  const vm=require('node:vm');
+  for(const [rol,confirmado,envios,avisos] of [['admin',true,2,1],['admin',false,1,1],['auxiliar',true,1,0]]){
+    const intentos=[];
+    let confirmaciones=0;
+    const guardar=vm.runInNewContext(`(${fuente})`,{
+      ME:{rol},confirm:()=>{confirmaciones++;return confirmado;},
+      api:async(url,metodo,body)=>{
+        intentos.push(body.autorizar_cupo_repitente);
+        if(intentos.length===1) throw Object.assign(new Error("Cupo ocupado"),{puede_autorizar_cupo_repitente:true});
+        return {ok:true};
+      }
+    });
+    if(envios===2) assert.equal((await guardar("/matricula",{})).ok,true);
+    else await assert.rejects(guardar("/matricula",{}),/Cupo ocupado/);
+    assert.deepEqual(intentos,envios===2?[undefined,true]:[undefined]);
+    assert.equal(confirmaciones,avisos);
+  }
 });
