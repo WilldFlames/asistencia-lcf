@@ -31,6 +31,7 @@ Cronología consolidada de las entregas y correcciones disponibles. Las reglas v
 | 8 de diciembre | Conducta clasifica automáticamente las boletas desde 2027 por la fecha efectiva. Se validan las fechas con el calendario lectivo y el resumen anual reúne las boletas de los dos períodos. |
 | 8 de diciembre | Se programan cupos separados para las nuevas matrículas de 2027 desde el 9 de diciembre, con máximo de 20 nuevos o promovidos y 6 repitentes por sección. La pantalla muestra ambos cupos y se respetan las matrículas ya asignadas. |
 | 9 de diciembre | Administración puede autorizar una matrícula excepcional de repitente cuando se ocupó el sexto cupo y todavía queda espacio. La autorización se registra en el historial del estudiante y se mantienen los demás topes. |
+| 10 de diciembre | Al repetir Undécimo, Matrícula recupera el idioma y la tecnología cursados en ese nivel, valida la sección compatible y conserva el flujo antes y después del cierre. |
 
 ## Decisiones reemplazadas
 

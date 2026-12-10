@@ -298,6 +298,29 @@ test("Décimo 2026 aporta el subgrupo y la sección de origen para Undécimo 202
   assert.equal(tecnologiaBSeccionMatricula({nivel:11,nombre:"11-2",tec_b:null},2026),null);
 });
 
+test("quien repite undécimo conserva lo cursado en undécimo y no puede elegir otra combinación",()=>{
+  const vm=require("node:vm");
+  const servidor=matricula.slice(matricula.indexOf("function elegirParaMatricula"),matricula.indexOf("function validarEleccionSeccion"));
+  const pantalla=frontend.slice(frontend.indexOf("function matEleccionRegistrada"),frontend.indexOf("let opcionesAsignarSeccion"));
+  const grupo=frontend.match(/function subgrupoDeTec\([\s\S]*?\n\}/)[0];
+  const {elegirParaMatricula,matEleccionRegistrada,matSeccionCompatible}=vm.runInNewContext(
+    servidor+pantalla+grupo+"\n({elegirParaMatricula,matEleccionRegistrada,matSeccionCompatible})");
+  const ficha={repite_undecimo:true,idioma_repite_11:"Francés",tecnologia_repite_11:"Diseño Publicitario",
+    idioma_paso_11:"Inglés",tecnologia_paso_11:"Inglés Conversacional"};
+  const intento={idioma:"Inglés",tecnologia:"Inglés Conversacional"};
+  const esperada={idioma:"Francés",tecnologia:"Diseño Publicitario"};
+  assert.deepEqual({...elegirParaMatricula(ficha,11,intento,"Inglés")},esperada);
+  const registrada=matEleccionRegistrada(ficha,11);
+  assert.deepEqual({...registrada},esperada);
+  const compatible=cupo=>matSeccionCompatible(cupo,11,registrada.idioma,registrada.tecnologia);
+  assert.equal(compatible({idioma_matricula:"Francés",tec_b:"Diseño Publicitario"}),true);
+  assert.equal(compatible({idioma_matricula:"Inglés",tec_b:"Diseño Publicitario"}),false);
+  assert.equal(compatible({idioma_matricula:"Francés",tec_b:"Matem/AMPROSA"}),false);
+  const incompleta={...ficha,tecnologia_repite_11:null,nuevo_sin_seccion:true};
+  assert.equal(elegirParaMatricula(incompleta,11,intento,"Francés").tecnologia,null);
+  assert.equal(matEleccionRegistrada(incompleta,11).tecnologia,"");
+});
+
 test("el resumen cuenta matrículas registradas con sección o convocatoria confirmada",()=>{
   const vm=require("node:vm");
   const funciones=frontend.slice(frontend.indexOf("function matriculaParaResumen"),frontend.indexOf("function filtrarNivel"));

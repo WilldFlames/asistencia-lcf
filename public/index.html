@@ -12408,6 +12408,8 @@ function asignarCuposInfo(){
 }
 
 function matEleccionRegistrada(ficha,nivel){
+  if(nivel===11&&ficha?.repite_undecimo===true)
+    return {idioma:ficha.idioma_repite_11||"",tecnologia:ficha.tecnologia_repite_11||""};
   return {
     idioma:(nivel===11&&ficha?.idioma_paso_11)||ficha?.idioma_heredado||ficha?.idioma||ficha?.matricula_idioma||"",
     tecnologia:(nivel===11&&ficha?.tecnologia_paso_11)||ficha?.tecnologia_heredada||ficha?.tecnologia||ficha?.matricula_tecnologia||""
@@ -12415,7 +12417,7 @@ function matEleccionRegistrada(ficha,nivel){
 }
 
 function matNuevoIngresoSinEleccion(ficha,registrada){
-  return ficha?.nuevo_sin_seccion===true && !registrada.idioma && !registrada.tecnologia;
+  return ficha?.nuevo_sin_seccion===true && ficha?.repite_undecimo!==true && !registrada.idioma && !registrada.tecnologia;
 }
 
 function matSeccionCompatible(cupo,nivel,idioma,tecnologia){
@@ -12492,7 +12494,7 @@ async function abrirAsignarSeccion(id, nombre, nivel){
     }).join("");
   opcionesAsignarSeccion=[...sel.options].filter(o=>o.value);
 
-  // En 11° se conserva la elección, con selección manual para nuevos ingresos sin registro.
+  // En 11° se conserva el idioma y la tecnología del curso anterior.
   // De 7° a 9° el plan incluye Inglés y Francés, por lo que no hay elección.
   const fgIdi = document.getElementById("asignar-fg-idioma");
   const fgTec = document.getElementById("asignar-fg-tec");
@@ -12520,10 +12522,11 @@ async function abrirAsignarSeccion(id, nombre, nivel){
   }
   fgTec.style.display=Number(nivel)>=10?"":"none";
   const eleccionCompleta=!!(idiomaSel.value&&tecnologiaSel.value);
+  const origenEleccion=est.repite_undecimo?"Conserva el idioma y la tecnología de undécimo":"Undécimo conserva la elección de décimo";
   her.style.display=Number(nivel)===11 || (Number(nivel)===10&&eleccionCompleta)?"":"none";
   her.textContent=ingresoManual?"Nuevo ingreso. Elegí el idioma y la tecnología para ver las secciones compatibles.":Number(nivel)===11
-    ? (eleccionCompleta?`Undécimo conserva la elección de décimo: ${idiomaSel.value} · ${tecnologiaSel.value}.`
-      :"Falta el idioma o la tecnología de décimo. Solicitá una revisión del expediente.")
+    ? (eleccionCompleta?`${origenEleccion} (${idiomaSel.value} · ${tecnologiaSel.value}).`
+      :"Falta el idioma o la tecnología del curso anterior. Solicitá una revisión del expediente.")
     : `Elección registrada en Idioma/Tecnología: ${idiomaSel.value} · ${tecnologiaSel.value}.`;
 
   const sugerida=Number(nivel)===11?matCupos.find(c=>c.nombre===est.seccion_heredada):null;
@@ -21845,7 +21848,7 @@ function matConfigurarNiveles(ficha){
   check.disabled=false;
   const pendiente=matAnio===matAnioActual() && ficha?.matricula_estado_anual==="pendiente_matricula";
   const nivelOrigen=Number(ficha?.nivel_origen)||parseInt(ficha?.seccion_origen_nombre,10);
-  const actual=Number(ficha?.nivel_actual)||
+  const actual=Number(ficha?.nivel_actual)||(ficha?.repite_undecimo?11:0)||
     (pendiente&&nivelOrigen)||(ficha?.archivado?parseInt(ficha.seccion_archivo,10):0);
   const regular=ficha?.fuente==='estudiante' && actual>=7 && actual<=11;
   const niveles=regular
@@ -21869,7 +21872,8 @@ function matActualizarDestino(cambioNivel=false,seccionInicial){
   const sel=document.getElementById('mat-destino');
   const pendiente=document.getElementById('mat-convocatoria').checked;
   const repitente=document.getElementById('mat-repitente');
-  const origen=Number(matFichaDestino?.nivel_origen)||(matAnio>matAnioActual()?Number(matFichaDestino?.nivel_actual):0);
+  const origen=Number(matFichaDestino?.nivel_origen)||(matFichaDestino?.repite_undecimo?11:0)||
+    (matAnio>matAnioActual()?Number(matFichaDestino?.nivel_actual):0);
   const aplicaSeparacion=matCupos.some(c=>c.cupos_separados);
   const yaMatriculado=Number(matFichaDestino?.matricula_seccion_id)>0;
   repitente.disabled=aplicaSeparacion && !yaMatriculado && !matFichaDestino?.archivado && origen>=7 && origen<=11;
@@ -21913,7 +21917,7 @@ function matMostrarDestino(){
   const bloqueado=document.getElementById('mat-destino-idioma').disabled &&
     document.getElementById('mat-destino-tec').disabled;
   if(nivel===11&&bloqueado&&(!idioma||!tecnologia)){
-    aviso.textContent="Falta el idioma o la tecnología de décimo. Solicitá una revisión del expediente.";
+    aviso.textContent="Falta el idioma o la tecnología del curso anterior. Solicitá una revisión del expediente.";
     return;
   }
   if(nivel>=10&&(!idioma||!tecnologia)){

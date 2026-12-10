@@ -210,7 +210,8 @@ router.get("/", canAccess, async (req, res) => {
       ma.subgrupo AS matricula_subgrupo,
       e.idioma, e.tecnologia, eleccion_anterior.idioma AS idioma_heredado,
       eleccion_anterior.tecnologia AS tecnologia_heredada,
-      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion, eleccion_anterior.seccion_destino AS seccion_heredada,
+      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion,
+      eleccion_anterior.repite_undecimo,eleccion_anterior.idioma_repite_11,eleccion_anterior.tecnologia_repite_11, eleccion_anterior.seccion_destino AS seccion_heredada,
       e.boleta_entregada,
       e.seccion_id, s.nombre AS seccion_nombre, e.created_at
     FROM estudiantes e
@@ -253,7 +254,8 @@ router.get("/estudiante/:id", canAccess, async (req, res) => {
       ma.subgrupo AS matricula_subgrupo,
       e.idioma, e.tecnologia, eleccion_anterior.idioma AS idioma_heredado,
       eleccion_anterior.tecnologia AS tecnologia_heredada,
-      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion, eleccion_anterior.seccion_destino AS seccion_heredada,
+      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion,
+      eleccion_anterior.repite_undecimo,eleccion_anterior.idioma_repite_11,eleccion_anterior.tecnologia_repite_11, eleccion_anterior.seccion_destino AS seccion_heredada,
       e.boleta_entregada,
       e.seccion_id, s.nombre AS seccion_nombre, e.created_at
     FROM estudiantes e
@@ -280,7 +282,8 @@ router.get("/cedula/:cedula", canAccess, async (req, res) => {
   const r = await pool.query(`
     SELECT e.*, s.nombre AS seccion_nombre,s.nivel AS nivel_actual,ma.seccion_id AS matricula_seccion_id,
       eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada,
-      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion, eleccion_anterior.seccion_destino AS seccion_heredada,
+      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion,
+      eleccion_anterior.repite_undecimo,eleccion_anterior.idioma_repite_11,eleccion_anterior.tecnologia_repite_11, eleccion_anterior.seccion_destino AS seccion_heredada,
       ma.destino_borrador,ma.firmante_autorizado,ma.pago,it.condicion AS condicion_idioma_tecnologia,
       COALESCE(ma.convocatoria,false) AS convocatoria,
       COALESCE(ma.repitente,false) AS repitente,
@@ -425,7 +428,8 @@ router.post("/guardar", canAccess, async (req, res) => {
         const previa=existe.rows.length?await client.query(`SELECT e.idioma AS est_idioma,e.tecnologia AS est_tecnologia,
           ma.idioma AS mat_idioma,ma.tecnologia AS mat_tecnologia,
           eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada,
-          eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion
+          eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion,
+          eleccion_anterior.repite_undecimo,eleccion_anterior.idioma_repite_11,eleccion_anterior.tecnologia_repite_11
           FROM estudiantes e LEFT JOIN matricula ma ON ma.estudiante_id=e.id AND ma.anio=$2 AND ma.estado IS DISTINCT FROM 'eliminada'
           ${unirEleccionAnterior("$2")} WHERE e.id=$1`,[existe.rows[0].id,anioDestino]):{rows:[]};
         const ficha=previa.rows[0]||{nuevo_sin_seccion:tipo_ingreso==="nuevo"};
@@ -1109,6 +1113,8 @@ function idiomaSeccionMatricula(seccion,anio){
 }
 
 function unirEleccionAnterior(anioSql){
+  // La sección vigente puede quedar vacía al aplicar el año. El origen anual
+  // conserva de dónde viene el estudiante mientras sigue pendiente.
   return `LEFT JOIN LATERAL (
     SELECT anterior.idioma,anterior.tecnologia,
       (e.tipo_ingreso='nuevo' AND e.seccion_id IS NULL AND NOT COALESCE(e.archivado,false)
@@ -1123,21 +1129,55 @@ function unirEleccionAnterior(anioSql){
           WHEN 'A' THEN 'Inglés Conversacional'
           WHEN 'B' THEN 'Diseño Publicitario' END
       END AS tecnologia_paso_11,
-      CASE WHEN decimo.seccion='10-3' THEN '11-2' END AS seccion_destino
+      CASE WHEN decimo.seccion='10-3' THEN '11-2' END AS seccion_destino,
+      repeticion.es_undecimo AS repite_undecimo,
+      CASE WHEN repeticion.es_undecimo THEN COALESCE(
+        CASE WHEN anterior.nivel=11 AND anterior.anio=procedencia.anio THEN NULLIF(anterior.idioma,'') END,
+        NULLIF(e.idioma,''),NULLIF(destino.idioma,''),idioma_origen.idioma,
+        CASE WHEN procedencia.anio=2026 AND seccion_origen.nivel=11 THEN
+          CASE WHEN seccion_origen.nombre='11-3' THEN 'Francés' ELSE 'Inglés' END END)
+      END AS idioma_repite_11,
+      CASE WHEN repeticion.es_undecimo THEN COALESCE(
+        CASE WHEN anterior.nivel=11 AND anterior.anio=procedencia.anio THEN NULLIF(anterior.tecnologia,'') END,
+        NULLIF(e.tecnologia,''),NULLIF(destino.tecnologia,''),
+        CASE repeticion.subgrupo WHEN 'A' THEN 'Inglés Conversacional' WHEN 'B' THEN config_origen.tec_b END)
+      END AS tecnologia_repite_11
     FROM (SELECT 1) base
     LEFT JOIN LATERAL (
       SELECT anterior.anio,anterior.idioma,anterior.tecnologia,anterior.subgrupo,origen.nombre,origen.nivel
       FROM matricula anterior JOIN secciones origen ON origen.id=anterior.seccion_id
       WHERE anterior.estudiante_id=e.id AND anterior.anio<${anioSql}
         AND anterior.estado IS DISTINCT FROM 'eliminada' AND origen.nivel IN (10,11)
-        AND ((${anioSql}=2027 AND anterior.anio=2026 AND origen.nivel=10)
+        AND (origen.nivel=11 OR (${anioSql}=2027 AND anterior.anio=2026 AND origen.nivel=10)
           OR NULLIF(anterior.idioma,'') IS NOT NULL OR NULLIF(anterior.tecnologia,'') IS NOT NULL)
       ORDER BY anterior.anio DESC LIMIT 1
     ) anterior ON true
     LEFT JOIN secciones vigente ON vigente.id=e.seccion_id
     LEFT JOIN matricula destino ON destino.estudiante_id=e.id AND destino.anio=${anioSql}
+      AND destino.estado IS DISTINCT FROM 'eliminada'
+    LEFT JOIN anios_lectivos origen_activo ON origen_activo.estado='activo' AND origen_activo.anio<${anioSql}
     CROSS JOIN LATERAL (
-      SELECT CASE WHEN ${anioSql}=2027 AND anterior.anio=2026 AND anterior.nivel=10 THEN anterior.nombre
+      SELECT COALESCE(NULLIF(destino.seccion_origen_nombre,''),
+          CASE WHEN origen_activo.anio IS NOT NULL THEN vigente.nombre END,
+          CASE WHEN e.archivado THEN NULLIF(e.seccion_archivo,'') END,
+          CASE WHEN destino.nivel_origen IS NULL OR destino.nivel_origen=anterior.nivel THEN anterior.nombre END) AS nombre,
+        CASE WHEN NULLIF(destino.seccion_origen_nombre,'') IS NOT NULL THEN ${anioSql}-1
+             WHEN origen_activo.anio IS NOT NULL AND vigente.id IS NOT NULL THEN origen_activo.anio
+             WHEN e.archivado AND NULLIF(e.seccion_archivo,'') IS NOT NULL
+               THEN COALESCE(CASE WHEN anterior.nombre=e.seccion_archivo THEN anterior.anio END,EXTRACT(YEAR FROM e.fecha_retiro)::int)
+             ELSE anterior.anio END AS anio
+    ) procedencia
+    LEFT JOIN secciones seccion_origen ON seccion_origen.nombre=procedencia.nombre
+    CROSS JOIN LATERAL (
+      SELECT (COALESCE(seccion_origen.nivel,destino.nivel_origen)=11) IS TRUE AS es_undecimo,
+        UPPER(BTRIM(COALESCE(CASE WHEN anterior.nivel=11 AND anterior.anio=procedencia.anio
+          THEN NULLIF(anterior.subgrupo,'') END,e.subgrupo))) AS subgrupo
+    ) repeticion
+    LEFT JOIN secciones_idioma idioma_origen ON idioma_origen.seccion_id=seccion_origen.id AND idioma_origen.anio=procedencia.anio
+    LEFT JOIN secciones_config config_origen ON config_origen.seccion_id=seccion_origen.id AND config_origen.anio=procedencia.anio
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN repeticion.es_undecimo THEN NULL
+             WHEN ${anioSql}=2027 AND anterior.anio=2026 AND anterior.nivel=10 THEN anterior.nombre
              WHEN ${anioSql}=2027 AND anterior.anio IS DISTINCT FROM 2026
                THEN COALESCE(NULLIF(destino.seccion_origen_nombre,''),
                  CASE WHEN EXISTS(SELECT 1 FROM anios_lectivos WHERE anio=2026 AND estado='activo')
@@ -1159,9 +1199,12 @@ function tecnologiaBSeccionMatricula(seccion,anio){
 }
 
 function elegirParaMatricula(ficha,nivel,solicitud,idiomaSeccion){
-  const idioma=(nivel===11&&ficha.idioma_paso_11) || ficha.idioma_heredado || ficha.est_idioma || ficha.mat_idioma;
-  const tecnologia=(nivel===11&&ficha.tecnologia_paso_11) || ficha.tecnologia_heredada || ficha.est_tecnologia || ficha.mat_tecnologia;
-  const ingresoManual=nivel===11 && ficha.nuevo_sin_seccion===true && !idioma && !tecnologia;
+  const repiteUndecimo=nivel===11&&ficha.repite_undecimo===true;
+  const idioma=repiteUndecimo?ficha.idioma_repite_11:
+    (nivel===11&&ficha.idioma_paso_11) || ficha.idioma_heredado || ficha.est_idioma || ficha.mat_idioma;
+  const tecnologia=repiteUndecimo?ficha.tecnologia_repite_11:
+    (nivel===11&&ficha.tecnologia_paso_11) || ficha.tecnologia_heredada || ficha.est_tecnologia || ficha.mat_tecnologia;
+  const ingresoManual=nivel===11 && !repiteUndecimo && ficha.nuevo_sin_seccion===true && !idioma && !tecnologia;
   return {
     idioma:idioma || (nivel===10?(solicitud.idioma||idiomaSeccion):ingresoManual?solicitud.idioma||null:null),
     tecnologia:tecnologia || ((nivel===10||ingresoManual)?solicitud.tecnologia||null:null)
@@ -1174,7 +1217,7 @@ function validarEleccionSeccion(seccion,anio,eleccion){
   if(!["Inglés","Francés"].includes(eleccion.idioma) ||
       !["Inglés Conversacional","Diseño Publicitario","Matem/AMPROSA"].includes(eleccion.tecnologia))
     return {error:nivel===11
-      ?"Falta el idioma o la tecnología de décimo en el expediente. Solicitá una revisión antes de matricular en undécimo."
+      ?"Falta el idioma o la tecnología del curso anterior en el expediente. Solicitá una revisión antes de matricular en undécimo."
       :"Registrá un idioma y una tecnología válidos para décimo."};
   if(idiomaSeccionMatricula(seccion,anio)!==eleccion.idioma)
     return {error:`La sección ${seccion.nombre} no está habilitada para ${eleccion.idioma} en este curso lectivo.`,idioma_conflicto:true};
@@ -1365,7 +1408,8 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
   const historial=await db.query(`SELECT e.idioma AS est_idioma,e.tecnologia AS est_tecnologia,
       m.idioma AS mat_idioma,m.tecnologia AS mat_tecnologia,
       eleccion_anterior.idioma AS idioma_heredado,eleccion_anterior.tecnologia AS tecnologia_heredada,
-      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion,m.subgrupo AS mat_subgrupo,m.seccion_id AS mat_seccion,e.subgrupo AS est_subgrupo,e.seccion_id AS est_seccion,
+      eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion,
+      eleccion_anterior.repite_undecimo,eleccion_anterior.idioma_repite_11,eleccion_anterior.tecnologia_repite_11,m.subgrupo AS mat_subgrupo,m.seccion_id AS mat_seccion,e.subgrupo AS est_subgrupo,e.seccion_id AS est_seccion,
       origen.nivel AS nivel_actual,e.archivado,m.nivel_origen,
       COALESCE(m.repitente,false) AS repitente
     FROM estudiantes e LEFT JOIN matricula m ON m.estudiante_id=e.id AND m.anio=$2 AND m.estado IS DISTINCT FROM 'eliminada'
@@ -1407,7 +1451,7 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
   const solicitaRepitencia=typeof req.body.repitente==="boolean"?req.body.repitente:ficha.repitente;
   let repitente=solicitaRepitencia;
   if(separados && (!mismaSeccion || solicitaRepitencia!==ficha.repitente)){
-    const origen=Number(ficha.nivel_origen || (a>activo?ficha.nivel_actual:0));
+    const origen=Number(ficha.nivel_origen || (ficha.repite_undecimo?11:a>activo?ficha.nivel_actual:0));
     const resultado=estadoConv.rows[0]?.convocatoria_estado;
     if(resultado==="reprobado" || (a>2027 && !control?.modo_informativo &&
       ["bloqueado_limite","bloqueado_ausentismo","repite"].includes(control?.condicion))) repitente=true;
@@ -2140,7 +2184,8 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
     const mr = await client.query(`SELECT m.*,e.archivado,e.idioma AS est_idioma,e.tecnologia AS est_tecnologia,
         e.subgrupo AS est_subgrupo,eleccion_anterior.idioma AS idioma_heredado,
         eleccion_anterior.tecnologia AS tecnologia_heredada,
-        eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion
+        eleccion_anterior.idioma_paso_11,eleccion_anterior.tecnologia_paso_11,eleccion_anterior.nuevo_sin_seccion,
+        eleccion_anterior.repite_undecimo,eleccion_anterior.idioma_repite_11,eleccion_anterior.tecnologia_repite_11
       FROM matricula m JOIN estudiantes e ON e.id=m.estudiante_id
       ${unirEleccionAnterior("$2")}
       WHERE m.estudiante_id=$1 AND m.anio=$2 AND COALESCE(m.estado,'') <> 'eliminada'
