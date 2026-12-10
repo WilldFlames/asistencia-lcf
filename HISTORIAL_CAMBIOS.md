@@ -34,6 +34,7 @@ Cronología consolidada de las entregas y correcciones disponibles. Las reglas v
 | 10 de diciembre | Al repetir Undécimo, Matrícula recupera el idioma y la tecnología cursados en ese nivel, valida la sección compatible y conserva el flujo antes y después del cierre. |
 | 10 de diciembre | Se corrige la recuperación de Francés para repitentes de Undécimo. La sección de origen de 2026 tiene prioridad sobre un idioma antiguo de la ficha. Quienes cursaron Francés pueden elegir 11-2 de 2027 según su tecnología y el cupo. |
 | 10 de diciembre | Se recupera la tecnología del subgrupo o de la asistencia de Undécimo 2026 si falta en la ficha. Matrícula preselecciona 11-2 para repitentes de 11-3 de Francés cuando hay compatibilidad y cupo, e indica qué dato falta si el expediente requiere revisión. |
+| 10 de diciembre | En Décimo y Undécimo, Administración puede confirmar una excepción individual para nuevos o promovidos cuando se ocuparon sus 20 cupos, además del permiso vigente para repitentes. Se mantiene el máximo de 26 por sección y 13 por subgrupo y se registra quién autoriza. |
 
 ## Decisiones reemplazadas
 

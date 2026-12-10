@@ -1367,11 +1367,31 @@ async function ocupacionSeccion(db,anio,esActual,seccionId,estudianteId,subgrupo
   return resultado.rows[0];
 }
 
-async function registrarExcepcionCupoRepitente(db,estudianteId,usuarioId,anio,seccion,repitentes){
+function validarCupoMatricula(req,{nivel,cupo,repitente,mismaSeccion=false,mismaCategoria=false,separados,nombre,forzar}){
+  const esAdmin=req.session.usuario.rol==="admin";
+  const permiteExcepcionNoRepitentes=separados&&esAdmin&&(nivel===10||nivel===11);
+  const autorizarRepitentes=esAdmin&&req.body.autorizar_cupo_repitente===true;
+  const autorizarNoRepitentes=permiteExcepcionNoRepitentes&&req.body.autorizar_cupo_no_repitente===true;
+  const error=errorCupoSeccion({ocupados:cupo.total,repitentes:cupo.repitentes,esRepitente:repitente,
+    mismaSeccion,mismaCategoria,separados,forzar:forzar&&esAdmin,autorizarRepitentes,autorizarNoRepitentes,nombre});
+  if(error)return {error:{...error,
+    puede_autorizar_cupo_repitente:!!(separados&&esAdmin&&error.repitentes_lleno),
+    puede_autorizar_cupo_no_repitente:!!(permiteExcepcionNoRepitentes&&error.no_repitentes_lleno)
+  }};
+  const verificarCategoria=separados&&!(mismaSeccion&&mismaCategoria);
+  const excepcionRepitentes=verificarCategoria&&repitente&&autorizarRepitentes&&cupo.repitentes>=MAX_REPITENTES;
+  const excepcionNoRepitentes=verificarCategoria&&!repitente&&autorizarNoRepitentes&&cupo.total-cupo.repitentes>=MAX_NO_REPITENTES;
+  return {excepcionRepitentes,excepcionNoRepitentes};
+}
+
+async function registrarExcepcionCupoMatricula(db,estudianteId,usuarioId,anio,seccion,cupo,repitente){
+  const tipo=repitente?'excepcion_cupo_repitentes':'excepcion_cupo_no_repitentes';
+  const categoria=repitente?'repitentes':'nuevos o promovidos';
+  const ocupados=repitente?cupo.repitentes:cupo.total-cupo.repitentes;
   await db.query(`INSERT INTO historial_estudiante
     (estudiante_id,tipo,valor_anterior,valor_nuevo,justificacion,usuario_id)
-    VALUES($1,'excepcion_cupo_repitentes',$2,$3,$4,$5)`,
-    [estudianteId,`${repitentes} repitentes`,`${repitentes+1} repitentes · ${seccion} · ${anio}`,
+    VALUES($1,$2,$3,$4,$5,$6)`,
+    [estudianteId,tipo,`${ocupados} ${categoria}`,`${ocupados+1} ${categoria} · ${seccion} · ${anio}`,
       "Cupo excepcional autorizado por Administración.",usuarioId]);
 }
 
@@ -1380,7 +1400,7 @@ async function registrarExcepcionCupoRepitente(db,estudianteId,usuarioId,anio,se
 // - Año actual  → actualiza estudiantes.seccion_id directamente (comportamiento clásico)
 // - Año futuro  → guarda en la tabla matricula; NO toca la sección vigente.
 //   El cambio real ocurre con POST /aplicar/:anio al arrancar el año nuevo.
-// - Administración puede autorizar una plaza adicional de repitente.
+// - Administración puede autorizar cupos adicionales según nivel y categoría.
 async function asignarMatricula(req, db, quitarConvocatoria=false){
   const fallo=(status,body)=>({status,body});
   const { estudiante_id, anio, seccion_id, forzar } = req.body;
@@ -1492,14 +1512,10 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
     });
   }
 
-  const esAdmin=u.rol==="admin";
-  const autorizarRepitentes=esAdmin&&req.body.autorizar_cupo_repitente===true;
   const mismaCategoria=repitente===ficha.repitente;
-  const errorCupo=errorCupoSeccion({ocupados:cupo.total,repitentes:cupo.repitentes,esRepitente:repitente,
-    mismaSeccion,mismaCategoria,separados,forzar:forzar&&esAdmin,autorizarRepitentes,nombre:secNombre});
-  if(errorCupo) return fallo(409,{...errorCupo,puede_autorizar_cupo_repitente:!!(separados&&esAdmin&&errorCupo.repitentes_lleno)});
-  const excepcionRepitentes=separados&&autorizarRepitentes&&repitente&&cupo.repitentes>=MAX_REPITENTES
-    && !(mismaSeccion&&mismaCategoria);
+  const {error:errorCupo,excepcionRepitentes,excepcionNoRepitentes}=validarCupoMatricula(req,{
+    nivel:nivelDestino,cupo,repitente,mismaSeccion,mismaCategoria,separados,nombre:secNombre,forzar});
+  if(errorCupo)return fallo(409,errorCupo);
 
   if(esActual){
     // Asignación inmediata + actualiza idioma/tecnología del estudiante
@@ -1537,8 +1553,8 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
       `Aprobación de reingreso N.º ${permiso.solicitud.id}`,u.id]);
   }
 
-  if(excepcionRepitentes)
-    await registrarExcepcionCupoRepitente(db,estudiante_id,u.id,a,secNombre,cupo.repitentes);
+  if(excepcionRepitentes||excepcionNoRepitentes)
+    await registrarExcepcionCupoMatricula(db,estudiante_id,u.id,a,secNombre,cupo,repitente);
 
   const fueMatriculaTardia=estadoConv.rows[0]?.estado==='pendiente_matricula';
   if(fueMatriculaTardia){
@@ -1554,7 +1570,7 @@ async function asignarMatricula(req, db, quitarConvocatoria=false){
   const avisosDocentes=esActual && a>=2027 && ingresoEnSeccion
     ? await avisarMatriculaEnSeccion(db,estudiante_id,a,seccion_id,secNombre,sub) : 0;
   return {status:200,body:{ok:true,aplicado_directo:esActual,seccion_nombre:secNombre,subgrupo:sub,
-    excepcion_restriccion:!!excepcion,excepcion_cupo_repitentes:excepcionRepitentes,
+    excepcion_restriccion:!!excepcion,excepcion_cupo_repitentes:excepcionRepitentes,excepcion_cupo_no_repitente:excepcionNoRepitentes,
     matricula_tardia:fueMatriculaTardia,avisos_docentes:avisosDocentes}};
 }
 
@@ -2283,15 +2299,12 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
       return res.status(409).json({error:`El Grupo ${subgrupoEf} de esa sección alcanzó el máximo obligatorio (${cupo.subgrupo}/13). Seleccione otra sección.`,subgrupo_lleno:true});
     }
     const separados=cuposSeparadosVigentes(anio);
-    const esAdmin=req.session.usuario.rol==="admin";
-    const autorizarRepitentes=esAdmin&&req.body.autorizar_cupo_repitente===true;
-    const errorCupo=errorCupoSeccion({ocupados:cupo.total,repitentes:cupo.repitentes,esRepitente:repitente,
-      separados,forzar,autorizarRepitentes,nombre:seccion.nombre});
+    const {error:errorCupo,excepcionRepitentes,excepcionNoRepitentes}=validarCupoMatricula(req,{
+      nivel:nivelDestino,cupo,repitente,separados,nombre:seccion.nombre,forzar});
     if(errorCupo){
       await client.query("ROLLBACK");
-      return res.status(409).json({...errorCupo,puede_autorizar_cupo_repitente:!!(separados&&esAdmin&&errorCupo.repitentes_lleno)});
+      return res.status(409).json(errorCupo);
     }
-    const excepcionRepitentes=separados&&autorizarRepitentes&&repitente&&cupo.repitentes>=MAX_REPITENTES;
     const estado = resultado === "aprobado" ? "convocatoria_aprobada" : "convocatoria_reprobada";
     await client.query(`UPDATE matricula SET seccion_id=$1,seccion_nombre=$2,
       estado=$3,completada=true,convocatoria_estado=$4,
@@ -2312,13 +2325,14 @@ router.post("/convocatoria/:id/resolver", canAccess, async (req, res) => {
       [estudianteId,`${resultado} - ${seccion.nombre}`,
        resultado === "aprobado" ? `Avanza al nivel ${nivelDestino}` : `Permanece en el nivel ${nivelDestino}`,
        req.session.usuario.id]);
-    if(excepcionRepitentes)
-      await registrarExcepcionCupoRepitente(client,estudianteId,req.session.usuario.id,anio,seccion.nombre,cupo.repitentes);
+    if(excepcionRepitentes||excepcionNoRepitentes)
+      await registrarExcepcionCupoMatricula(client,estudianteId,req.session.usuario.id,anio,seccion.nombre,cupo,repitente);
     const avisosDocentes=esActual && anio>=2027
       ? await avisarMatriculaEnSeccion(client,estudianteId,anio,seccionId,seccion.nombre,subgrupoEf) : 0;
     await client.query("COMMIT");
     res.json({ ok:true,resultado,nivel:nivelDestino,seccion_id:seccionId,seccion_nombre:seccion.nombre,
-      aplicado_directo:esActual,excepcion_cupo_repitentes:excepcionRepitentes,avisos_docentes:avisosDocentes });
+      aplicado_directo:esActual,excepcion_cupo_repitentes:excepcionRepitentes,excepcion_cupo_no_repitente:excepcionNoRepitentes,
+      avisos_docentes:avisosDocentes });
   } catch(e) {
     try{ await client.query("ROLLBACK"); }catch{}
     console.error("Resolver convocatoria:",e);

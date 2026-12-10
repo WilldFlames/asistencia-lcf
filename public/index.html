@@ -8751,6 +8751,7 @@ function renderHistorialEstudiante(rows){
     cambio_subgrupo:    { ic:'👥', lbl:'Cambio de subgrupo',   color:'#9333ea' },
     cambio_becado:      { ic:'🍽️', lbl:'Cambio de estado de beca', color:'#0891b2' },
     excepcion_cupo_repitentes: { ic:'🔐', lbl:'Autorización de cupo para repitente', color:'#d97706' },
+    excepcion_cupo_no_repitentes: { ic:'🔐', lbl:'Autorización de cupo para nuevo ingreso o promoción', color:'#d97706' },
     baja:               { ic:'❌', lbl:'Baja',                 color:'#dc2626' },
     archivado:          { ic:'📦', lbl:'Archivado / Retiro',  color:'#dc2626' },
   };
@@ -11821,19 +11822,29 @@ function cupoMatriculaPorTipo(c,repitente,mismaSeccion=false,repitenteRegistrado
   return Math.min(libres,Math.max(0,maximo-usados));
 }
 
-function ofreceExcepcionRepitente(c,repitente,mismaSeccion=false){
-  return ME.rol==="admin" && c.cupos_separados && repitente &&
-    Number(c.repitentes)>=Number(c.max_repitentes) &&
-    (mismaSeccion || Number(c.ocupados)<Number(c.max));
+function cupoPermiteExcepcion(c,repitente,tecnologia,mismaSeccion=false){
+  if(!c.cupos_separados || !mismaSeccion&&Number(c.ocupados)>=Number(c.max))return false;
+  const nivel=Number(c.nivel);
+  const superior=nivel===10||nivel===11;
+  if(superior&&!mismaSeccion){
+    const grupo=subgrupoDeTec(tecnologia);
+    const admiteAmbos=grupo==='A'&&c.tec_b==='Inglés Conversacional';
+    if(grupo==='A'&&Number(c.disponibles_a)===0&&!(admiteAmbos&&Number(c.disponibles_b)>0))return false;
+    if(grupo==='B'&&Number(c.disponibles_b)===0)return false;
+  }
+  return repitente ? Number(c.repitentes)>=Number(c.max_repitentes)
+    : superior&&Number(c.no_repitentes)>=Number(c.max_no_repitentes);
 }
 
-async function guardarConExcepcionRepitente(url,datos){
+async function guardarConExcepcionCupo(url,datos){
   try{
     return await api(url,"POST",datos);
   }catch(e){
-    if(ME.rol!=="admin" || !e.puede_autorizar_cupo_repitente) throw e;
-    if(!confirm("Esta sección ya alcanzó el cupo de 6 repitentes. ¿Autorizás esta matrícula como excepción?")) throw e;
-    return api(url,"POST",{...datos,autorizar_cupo_repitente:true});
+    const permiso=e.puede_autorizar_cupo_repitente?"autorizar_cupo_repitente"
+      : e.puede_autorizar_cupo_no_repitente?"autorizar_cupo_no_repitente":null;
+    if(ME.rol!=="admin" || !permiso) throw e;
+    if(!confirm(`${e.message}\n\n¿Autorizás esta matrícula como excepción?`)) throw e;
+    return api(url,"POST",{...datos,[permiso]:true});
   }
 }
 
@@ -12353,20 +12364,21 @@ function asignarCuposInfo(){
   const porId=new Map(matCupos.map(c=>[String(c.seccion_id),c]));
   const est=matData.find(e=>Number(e.id)===Number(document.getElementById("asignar-sec-est-id").value));
   const destino=Number(document.getElementById("asignar-sec-nivel").value);
+  const tecnologia=document.getElementById("asignar-sec-tec").value;
   for(const opt of sel.options){
     const cupo=porId.get(opt.value);
     if(!cupo)continue;
     const mismaSeccion=opt.dataset.yaAhi==="1";
-    const origen=Number(est?.nivel_origen)||(matAnio>matAnioActual()?parseInt(est?.seccion_nombre,10):0);
+    const origen=Number(est?.nivel_origen)||(est?.repite_undecimo?11:0)||(matAnio>matAnioActual()?parseInt(est?.seccion_nombre,10):0);
     const repitente=mismaSeccion||!cupo.cupos_separados||!origen?!!est?.repitente:destino===origen;
     const libres=cupoMatriculaPorTipo(cupo,repitente,mismaSeccion,!!est?.repitente);
-    const autorizar=libres===0&&ofreceExcepcionRepitente(cupo,repitente,mismaSeccion);
-    const llena=libres===0&&!autorizar;
+    const admiteExcepcion=libres===0&&cupoPermiteExcepcion(cupo,repitente,tecnologia,mismaSeccion);
+    const llena=libres===0&&!(admiteExcepcion&&ME.rol==='admin');
     opt.dataset.llena=llena?"1":"0";
     opt.dataset.cuposSeparados=cupo.cupos_separados?"1":"0";
     opt.disabled=llena&&(cupo.cupos_separados||ME.rol!=="admin");
     const tipo=cupo.cupos_separados?(repitente?" para repitentes":" para nuevos o promovidos"):"";
-    const disponibilidad=autorizar?"Requiere autorización para repitente":`${libres} libres${tipo}`;
+    const disponibilidad=admiteExcepcion?"Requiere autorización de Administración":`${libres} libres${tipo}`;
     opt.textContent=`${cupo.nombre}${cupo.idioma_matricula==="Francés"?" · Francés":""} · ${disponibilidad}${opt.dataset.restrTexto||""}`;
   }
   if(sel.selectedOptions[0]?.disabled) sel.value="";
@@ -12595,7 +12607,7 @@ async function confirmarAsignarSeccion(){
     forzar = true;
   }
   try{
-    const r = await guardarConExcepcionRepitente("/api/matricula/asignar",{
+    const r = await guardarConExcepcionCupo("/api/matricula/asignar",{
       estudiante_id: +id, anio: matAnio, seccion_id: +sid, idioma, tecnologia, forzar
     });
     // Guardar también el estado de la boleta
@@ -12691,11 +12703,11 @@ function convResultadoCambio(){
     .map(c=>{
       const repitente=resultado==='reprobado'||!!est.repitente;
       const libres=cupoMatriculaPorTipo(c,repitente);
-      const autorizar=libres===0&&ofreceExcepcionRepitente(c,repitente);
-      const llena=libres===0&&!autorizar;
+      const admiteExcepcion=libres===0&&cupoPermiteExcepcion(c,repitente,tecnologia);
+      const llena=libres===0&&!(admiteExcepcion&&ME.rol==='admin');
       const disabled=llena&&(c.cupos_separados||ME.rol!=='admin')?'disabled':'';
       const tipo=c.cupos_separados?(repitente?" para repitentes":" para nuevos o promovidos"):"";
-      const disponibilidad=autorizar?"Requiere autorización para repitente":`${libres} libres${tipo}`;
+      const disponibilidad=admiteExcepcion?"Requiere autorización de Administración":`${libres} libres${tipo}`;
       return `<option value="${c.seccion_id}" data-llena="${llena?1:0}" data-cupos-separados="${c.cupos_separados?1:0}" ${disabled}>${htmlSeguro(c.nombre)} · ${disponibilidad}</option>`;
     });
   const selector=document.getElementById("conv-seccion");
@@ -12725,7 +12737,7 @@ async function confirmarResolverConvocatoria(){
     forzar=true;
   }
   try{
-    const r=await guardarConExcepcionRepitente(`/api/matricula/convocatoria/${id}/resolver`,{
+    const r=await guardarConExcepcionCupo(`/api/matricula/convocatoria/${id}/resolver`,{
       anio:matAnio, resultado, seccion_id:seccionId, forzar
     });
     cerrarModal("modal-resolver-convocatoria");
@@ -21896,9 +21908,10 @@ function matActualizarDestino(cambioNivel=false,seccionInicial){
   sel.innerHTML='<option value="">— Elegir sección —</option>'+secciones.map(c=>{
     const mismaSeccion=Number(c.seccion_id)===Number(matFichaDestino?.matricula_seccion_id);
     const libres=cupoMatriculaPorTipo(c,repitente.checked,mismaSeccion,!!matFichaDestino?.repitente);
-    const autorizar=libres===0&&ofreceExcepcionRepitente(c,repitente.checked,mismaSeccion);
-    const disponibilidad=autorizar?"Requiere autorización para repitente":`${libres} libres`;
-    return `<option value="${c.seccion_id}" ${c.cupos_separados&&libres===0&&!autorizar?'disabled':''}>${htmlSeguro(c.nombre)} · ${disponibilidad}${c.idioma_matricula==='Francés'?' · Francés':''}</option>`;
+    const admiteExcepcion=libres===0&&cupoPermiteExcepcion(c,repitente.checked,tecnologia.value,mismaSeccion);
+    const bloqueada=c.cupos_separados&&libres===0&&!(admiteExcepcion&&ME.rol==='admin');
+    const disponibilidad=admiteExcepcion?"Requiere autorización de Administración":`${libres} libres`;
+    return `<option value="${c.seccion_id}" data-admite-excepcion="${admiteExcepcion?1:0}" ${bloqueada?'disabled':''}>${htmlSeguro(c.nombre)} · ${disponibilidad}${c.idioma_matricula==='Francés'?' · Francés':''}</option>`;
   }).join('');
   const opciones=[...sel.options].filter(o=>o.value&&!o.disabled);
   const preseleccion=opciones.find(o=>o.value===anterior)
@@ -21930,8 +21943,8 @@ function matMostrarDestino(){
     : nivel>=10&&!document.getElementById('mat-convocatoria').checked&&sel.options.length===1
       ?"No hay secciones activas para esta combinación de idioma y tecnología."
       :sel.options.length>1&&[...sel.options].slice(1).every(o=>o.disabled)
-        ?(ME.rol!=="admin"&&document.getElementById('mat-repitente').checked
-          ?"Las secciones alcanzaron el cupo de repitentes. Solo Administración puede autorizar una excepción."
+        ?([...sel.options].some(o=>o.dataset.admiteExcepcion==='1')
+          ?"Solo Administración puede autorizar una excepción al cupo de esta matrícula."
           :"Las secciones disponibles alcanzaron el cupo para este tipo de matrícula."):"";
 }
 let matPasoHabilitado = 1;
@@ -22867,7 +22880,7 @@ async function finalizarMatricula(){
     // Se vuelve a guardar por si la persona regresó al paso 1 e hizo cambios.
     const r=await api("/api/matricula/guardar","POST",{...matDatosGuardados,anio:matAnio});
     matEstId=r.estudiante_id;
-    const cierre=await guardarConExcepcionRepitente(`/api/matricula/completar/${matEstId}`,{
+    const cierre=await guardarConExcepcionCupo(`/api/matricula/completar/${matEstId}`,{
       anio:matAnio,
       convocatoria:!!matDatosGuardados.convocatoria,
       nivel_solicitado:matDatosGuardados.nivel_matricula,

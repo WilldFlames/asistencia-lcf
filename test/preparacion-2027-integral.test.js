@@ -42,6 +42,9 @@ test('matrícula separa los cupos de nuevos o promovidos y repitentes desde la f
   assert.equal(errorCupoSeccion({...cupo,ocupados:6,repitentes:6,esRepitente:true,autorizarRepitentes:"true"}).repitentes_lleno,true);
   assert.equal(errorCupoSeccion({...cupo,ocupados:26,repitentes:6,esRepitente:true,autorizarRepitentes:true}).llena,true);
   assert.equal(errorCupoSeccion({...cupo,ocupados:20,repitentes:0,esRepitente:false,autorizarRepitentes:true}).no_repitentes_lleno,true);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:20,repitentes:0,esRepitente:false,autorizarNoRepitentes:true}),null);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:20,repitentes:0,esRepitente:false,autorizarNoRepitentes:"true"}).no_repitentes_lleno,true);
+  assert.equal(errorCupoSeccion({...cupo,ocupados:26,repitentes:6,esRepitente:false,autorizarNoRepitentes:true}).llena,true);
   assert.equal(errorCupoSeccion({...cupo,ocupados:6,repitentes:6,esRepitente:false}),null);
   assert.equal(errorCupoSeccion({...cupo,ocupados:26,repitentes:3,esRepitente:true}).llena,true);
   assert.equal(errorCupoSeccion({...cupo,ocupados:26,repitentes:3,esRepitente:false,mismaSeccion:true,mismaCategoria:true}),null);
@@ -84,26 +87,46 @@ test('administración puede reabrir paso 2 conservando borradores posteriores',(
   assert.match(r,/DELETE FROM expedientes_conducta_aprobaciones/);
 });
 
-test('la autorización de repitentes requiere confirmación de Administración y queda en el historial',async()=>{
+test('las excepciones de cupo requieren confirmación de Administración y quedan en el historial',async()=>{
   const ruta=read('routes/matricula.js'),html=read('public/index.html');
-  assert.equal((ruta.match(/const autorizarRepitentes=esAdmin&&req\.body\.autorizar_cupo_repitente===true/g)||[]).length,2);
+  assert.equal((ruta.match(/=validarCupoMatricula\(req,\{/g)||[]).length,2);
   assert.match(ruta,/'excepcion_cupo_repitentes'/);
-  const fuente=html.match(/async function guardarConExcepcionRepitente\(url,datos\)\{[\s\S]*?\n\}/)[0];
+  assert.match(ruta,/'excepcion_cupo_no_repitentes'/);
+  const fuente=html.match(/async function guardarConExcepcionCupo\(url,datos\)\{[\s\S]*?\n\}/)[0];
   const vm=require('node:vm');
-  for(const [rol,confirmado,envios,avisos] of [['admin',true,2,1],['admin',false,1,1],['auxiliar',true,1,0]]){
-    const intentos=[];
-    let confirmaciones=0;
-    const guardar=vm.runInNewContext(`(${fuente})`,{
-      ME:{rol},confirm:()=>{confirmaciones++;return confirmado;},
-      api:async(url,metodo,body)=>{
-        intentos.push(body.autorizar_cupo_repitente);
-        if(intentos.length===1) throw Object.assign(new Error("Cupo ocupado"),{puede_autorizar_cupo_repitente:true});
-        return {ok:true};
-      }
-    });
-    if(envios===2) assert.equal((await guardar("/matricula",{})).ok,true);
-    else await assert.rejects(guardar("/matricula",{}),/Cupo ocupado/);
-    assert.deepEqual(intentos,envios===2?[undefined,true]:[undefined]);
-    assert.equal(confirmaciones,avisos);
+  for(const categoria of ['repitente','no_repitente']){
+    const campo=`autorizar_cupo_${categoria}`;
+    for(const [rol,confirmado,envios,avisos] of [['admin',true,2,1],['admin',false,1,1],['auxiliar',true,1,0]]){
+      const intentos=[];
+      let confirmaciones=0;
+      const guardar=vm.runInNewContext(`(${fuente})`,{
+        ME:{rol},confirm:()=>{confirmaciones++;return confirmado;},
+        api:async(url,metodo,body)=>{
+          intentos.push({...body});
+          if(intentos.length===1) throw Object.assign(new Error('Cupo ocupado'),{[`puede_${campo}`]:true});
+          return {ok:true};
+        }
+      });
+      if(envios===2) assert.equal((await guardar('/matricula',{})).ok,true);
+      else await assert.rejects(guardar('/matricula',{}),/Cupo ocupado/);
+      assert.deepEqual(intentos,envios===2?[{},{[campo]:true}]:[{}]);
+      assert.equal(confirmaciones,avisos);
+    }
   }
+});
+
+test('la excepción para nuevos y promovidos se limita a Administración en décimo y undécimo',()=>{
+  const vm=require('node:vm');
+  const ruta=read('routes/matricula.js');
+  const fuente=ruta.slice(ruta.indexOf('function validarCupoMatricula'),ruta.indexOf('async function registrarExcepcionCupoMatricula'));
+  const scope={require:()=>({}),module:{exports:{}}};
+  vm.runInNewContext(read('utils/cupos-matricula.js'),scope);
+  const validar=vm.runInNewContext(`(${fuente})`,scope.module.exports);
+  const caso={cupo:{total:20,repitentes:0},separados:true,repitente:false,nombre:'Sección ficticia'};
+  const req=rol=>({session:{usuario:{rol}},body:{autorizar_cupo_no_repitente:true}});
+  assert.equal(validar(req('admin'),{...caso,nivel:10}).excepcionNoRepitentes,true);
+  assert.equal(validar(req('admin'),{...caso,nivel:11}).excepcionNoRepitentes,true);
+  assert.equal(validar(req('admin'),{...caso,nivel:9}).error.puede_autorizar_cupo_no_repitente,false);
+  assert.equal(validar(req('auxiliar'),{...caso,nivel:11}).error.puede_autorizar_cupo_no_repitente,false);
+  assert.equal(validar(req('admin'),{...caso,nivel:11,cupo:{total:26,repitentes:6}}).error.llena,true);
 });
