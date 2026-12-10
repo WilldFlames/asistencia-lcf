@@ -21917,7 +21917,8 @@ function matMostrarDestino(){
   const bloqueado=document.getElementById('mat-destino-idioma').disabled &&
     document.getElementById('mat-destino-tec').disabled;
   if(nivel===11&&bloqueado&&(!idioma||!tecnologia)){
-    aviso.textContent="Falta el idioma o la tecnología del curso anterior. Solicitá una revisión del expediente.";
+    const dato=!idioma&&!tecnologia?"el idioma y la tecnología":!idioma?"el idioma":"la tecnología";
+    aviso.textContent=`Falta confirmar ${dato} del curso anterior. Solicitá una revisión del expediente.`;
     return;
   }
   if(nivel>=10&&(!idioma||!tecnologia)){

@@ -1131,20 +1131,17 @@ function unirEleccionAnterior(anioSql){
           WHEN 'A' THEN 'Inglés Conversacional'
           WHEN 'B' THEN 'Diseño Publicitario' END
       END AS tecnologia_paso_11,
-      CASE WHEN decimo.seccion='10-3' THEN '11-2' END AS seccion_destino,
+      CASE WHEN decimo.seccion='10-3' THEN '11-2'
+           WHEN ${anioSql}=2027 AND procedencia.anio=2026 AND seccion_origen.nombre='11-3' THEN '11-2' END AS seccion_destino,
       repeticion.es_undecimo AS repite_undecimo,
       CASE WHEN repeticion.es_undecimo THEN COALESCE(
-        CASE WHEN procedencia.anio=2026 THEN COALESCE(NULLIF(idioma_origen.idioma,''),
-          CASE WHEN seccion_origen.nombre='11-3' THEN 'Francés' END) END,
+        CASE WHEN procedencia.anio=2026 THEN CASE WHEN seccion_origen.nombre='11-3' THEN 'Francés'
+          ELSE NULLIF(idioma_origen.idioma,'') END END,
         CASE WHEN anterior.nivel=11 AND anterior.anio=procedencia.anio THEN NULLIF(anterior.idioma,'') END,
         NULLIF(e.idioma,''),NULLIF(destino.idioma,''),NULLIF(idioma_origen.idioma,''),
         CASE WHEN procedencia.anio=2026 AND seccion_origen.nivel=11 THEN 'Inglés' END)
       END AS idioma_repite_11,
-      CASE WHEN repeticion.es_undecimo THEN COALESCE(
-        CASE WHEN anterior.nivel=11 AND anterior.anio=procedencia.anio THEN NULLIF(anterior.tecnologia,'') END,
-        NULLIF(e.tecnologia,''),NULLIF(destino.tecnologia,''),
-        CASE repeticion.subgrupo WHEN 'A' THEN 'Inglés Conversacional' WHEN 'B' THEN config_origen.tec_b END)
-      END AS tecnologia_repite_11
+      tecnologia_previa.nombre AS tecnologia_repite_11
     FROM (SELECT 1) base
     LEFT JOIN LATERAL (
       SELECT anterior.anio,anterior.idioma,anterior.tecnologia,anterior.subgrupo,origen.nombre,origen.nivel
@@ -1174,10 +1171,36 @@ function unirEleccionAnterior(anioSql){
     CROSS JOIN LATERAL (
       SELECT (COALESCE(seccion_origen.nivel,destino.nivel_origen)=11) IS TRUE AS es_undecimo,
         UPPER(BTRIM(COALESCE(CASE WHEN anterior.nivel=11 AND anterior.anio=procedencia.anio
-          THEN NULLIF(anterior.subgrupo,'') END,e.subgrupo))) AS subgrupo
+          THEN NULLIF(BTRIM(anterior.subgrupo),'') END,e.subgrupo))) AS subgrupo
     ) repeticion
     LEFT JOIN secciones_idioma idioma_origen ON idioma_origen.seccion_id=seccion_origen.id AND idioma_origen.anio=procedencia.anio
     LEFT JOIN secciones_config config_origen ON config_origen.seccion_id=seccion_origen.id AND config_origen.anio=procedencia.anio
+    LEFT JOIN LATERAL (
+      SELECT MIN(m.nombre) AS nombre
+      FROM asignaciones a JOIN materias m ON m.id=a.materia_id
+      WHERE ${anioSql}=2027 AND procedencia.anio=2026 AND repeticion.es_undecimo
+        AND a.seccion_id=seccion_origen.id AND a.anio=procedencia.anio
+        AND m.nombre IN ('Inglés Conversacional','Diseño Publicitario','Matem/AMPROSA')
+        AND (UPPER(BTRIM(a.subgrupo))=repeticion.subgrupo AND repeticion.subgrupo IN ('A','B')
+          OR COALESCE(repeticion.subgrupo,'') NOT IN ('A','B') AND EXISTS (
+            SELECT 1 FROM sesiones_asistencia ses JOIN asistencia asist ON asist.sesion_id=ses.id
+            WHERE ses.asignacion_id=a.id AND asist.estudiante_id=e.id AND asist.estado IN ('P','T')))
+      HAVING COUNT(DISTINCT m.nombre)=1
+    ) tecnologia_asignada ON true
+    LEFT JOIN LATERAL (
+      SELECT catalogo.nombre
+      FROM (VALUES
+        (1,CASE WHEN anterior.nivel=11 AND anterior.anio=procedencia.anio THEN anterior.tecnologia END),
+        (2,e.tecnologia),(3,destino.tecnologia),
+        (4,CASE repeticion.subgrupo WHEN 'A' THEN 'Inglés Conversacional' WHEN 'B' THEN config_origen.tec_b END),
+        (5,tecnologia_asignada.nombre)
+      ) dato(prioridad,nombre)
+      JOIN (VALUES ('ingles conversacional','Inglés Conversacional'),('diseno publicitario','Diseño Publicitario'),
+        ('matem/amprosa','Matem/AMPROSA')) catalogo(clave,nombre)
+        ON catalogo.clave=translate(lower(BTRIM(regexp_replace(dato.nombre,'[[:space:]]+',' ','g'))),'áéíóúñ','aeioun')
+      WHERE repeticion.es_undecimo
+      ORDER BY dato.prioridad LIMIT 1
+    ) tecnologia_previa ON true
     CROSS JOIN LATERAL (
       SELECT CASE WHEN repeticion.es_undecimo THEN NULL
              WHEN ${anioSql}=2027 AND anterior.anio=2026 AND anterior.nivel=10 THEN anterior.nombre

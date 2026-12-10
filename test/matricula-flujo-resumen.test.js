@@ -326,11 +326,22 @@ test("para repetir undécimo, la sección de Francés 2026 tiene prioridad sobre
   const fuente=matricula.slice(matricula.indexOf("function unirEleccionAnterior"),matricula.indexOf("function tecnologiaBSeccionMatricula"));
   const sql=vm.runInNewContext(fuente+'\nunirEleccionAnterior("$2")');
   const regla=sql.split("repeticion.es_undecimo AS repite_undecimo,")[1].split("AS idioma_repite_11")[0];
-  assert.match(regla,/WHEN procedencia\.anio=2026 THEN COALESCE\(NULLIF\(idioma_origen\.idioma,''\),\s*CASE WHEN seccion_origen\.nombre='11-3' THEN 'Francés' END/);
+  assert.match(regla,/WHEN procedencia\.anio=2026 THEN CASE WHEN seccion_origen\.nombre='11-3' THEN 'Francés'/);
   const frances=regla.indexOf("THEN 'Francés'");
   assert.ok(frances<regla.indexOf("NULLIF(anterior.idioma,'')"));
   assert.ok(frances<regla.indexOf("NULLIF(e.idioma,'')"));
   assert.match(sql,/idioma_origen\.seccion_id=seccion_origen\.id AND idioma_origen\.anio=procedencia\.anio/);
+  assert.match(sql,/WHEN \$2=2027 AND procedencia\.anio=2026 AND seccion_origen\.nombre='11-3' THEN '11-2'/);
+});
+
+test("la tecnología de undécimo se recupera del curso de origen si hay una sola asignación compatible",()=>{
+  const vm=require("node:vm");
+  const fuente=matricula.slice(matricula.indexOf("function unirEleccionAnterior"),matricula.indexOf("function tecnologiaBSeccionMatricula"));
+  const sql=vm.runInNewContext(fuente+'\nunirEleccionAnterior("$2")');
+  assert.match(sql,/a\.seccion_id=seccion_origen\.id AND a\.anio=procedencia\.anio/);
+  assert.match(sql,/asist\.estudiante_id=e\.id AND asist\.estado IN \('P','T'\)/);
+  assert.match(sql,/HAVING COUNT\(DISTINCT m\.nombre\)=1\s*\) tecnologia_asignada ON true/);
+  assert.match(sql,/\(5,tecnologia_asignada\.nombre\)[\s\S]*?ORDER BY dato\.prioridad LIMIT 1/);
 });
 
 test("el resumen cuenta matrículas registradas con sección o convocatoria confirmada",()=>{
