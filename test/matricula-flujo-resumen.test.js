@@ -321,6 +321,18 @@ test("quien repite undécimo conserva lo cursado en undécimo y no puede elegir 
   assert.equal(matEleccionRegistrada(incompleta,11).tecnologia,"");
 });
 
+test("para repetir undécimo, la sección de Francés 2026 tiene prioridad sobre el idioma de la ficha",()=>{
+  const vm=require("node:vm");
+  const fuente=matricula.slice(matricula.indexOf("function unirEleccionAnterior"),matricula.indexOf("function tecnologiaBSeccionMatricula"));
+  const sql=vm.runInNewContext(fuente+'\nunirEleccionAnterior("$2")');
+  const regla=sql.split("repeticion.es_undecimo AS repite_undecimo,")[1].split("AS idioma_repite_11")[0];
+  assert.match(regla,/WHEN procedencia\.anio=2026 THEN COALESCE\(NULLIF\(idioma_origen\.idioma,''\),\s*CASE WHEN seccion_origen\.nombre='11-3' THEN 'Francés' END/);
+  const frances=regla.indexOf("THEN 'Francés'");
+  assert.ok(frances<regla.indexOf("NULLIF(anterior.idioma,'')"));
+  assert.ok(frances<regla.indexOf("NULLIF(e.idioma,'')"));
+  assert.match(sql,/idioma_origen\.seccion_id=seccion_origen\.id AND idioma_origen\.anio=procedencia\.anio/);
+});
+
 test("el resumen cuenta matrículas registradas con sección o convocatoria confirmada",()=>{
   const vm=require("node:vm");
   const funciones=frontend.slice(frontend.indexOf("function matriculaParaResumen"),frontend.indexOf("function filtrarNivel"));

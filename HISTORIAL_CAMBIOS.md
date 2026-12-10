@@ -32,6 +32,7 @@ Cronología consolidada de las entregas y correcciones disponibles. Las reglas v
 | 8 de diciembre | Se programan cupos separados para las nuevas matrículas de 2027 desde el 9 de diciembre, con máximo de 20 nuevos o promovidos y 6 repitentes por sección. La pantalla muestra ambos cupos y se respetan las matrículas ya asignadas. |
 | 9 de diciembre | Administración puede autorizar una matrícula excepcional de repitente cuando se ocupó el sexto cupo y todavía queda espacio. La autorización se registra en el historial del estudiante y se mantienen los demás topes. |
 | 10 de diciembre | Al repetir Undécimo, Matrícula recupera el idioma y la tecnología cursados en ese nivel, valida la sección compatible y conserva el flujo antes y después del cierre. |
+| 10 de diciembre | Se corrige la recuperación de Francés para repitentes de Undécimo. La sección de origen de 2026 tiene prioridad sobre un idioma antiguo de la ficha. Quienes cursaron Francés pueden elegir 11-2 de 2027 según su tecnología y el cupo. |
 
 ## Decisiones reemplazadas
 

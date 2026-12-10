@@ -1115,6 +1115,8 @@ function idiomaSeccionMatricula(seccion,anio){
 function unirEleccionAnterior(anioSql){
   // La sección vigente puede quedar vacía al aplicar el año. El origen anual
   // conserva de dónde viene el estudiante mientras sigue pendiente.
+  // En 2026 el idioma de undécimo lo determina la sección. La ficha puede
+  // conservar la elección registrada en otro curso.
   return `LEFT JOIN LATERAL (
     SELECT anterior.idioma,anterior.tecnologia,
       (e.tipo_ingreso='nuevo' AND e.seccion_id IS NULL AND NOT COALESCE(e.archivado,false)
@@ -1132,10 +1134,11 @@ function unirEleccionAnterior(anioSql){
       CASE WHEN decimo.seccion='10-3' THEN '11-2' END AS seccion_destino,
       repeticion.es_undecimo AS repite_undecimo,
       CASE WHEN repeticion.es_undecimo THEN COALESCE(
+        CASE WHEN procedencia.anio=2026 THEN COALESCE(NULLIF(idioma_origen.idioma,''),
+          CASE WHEN seccion_origen.nombre='11-3' THEN 'Francés' END) END,
         CASE WHEN anterior.nivel=11 AND anterior.anio=procedencia.anio THEN NULLIF(anterior.idioma,'') END,
-        NULLIF(e.idioma,''),NULLIF(destino.idioma,''),idioma_origen.idioma,
-        CASE WHEN procedencia.anio=2026 AND seccion_origen.nivel=11 THEN
-          CASE WHEN seccion_origen.nombre='11-3' THEN 'Francés' ELSE 'Inglés' END END)
+        NULLIF(e.idioma,''),NULLIF(destino.idioma,''),NULLIF(idioma_origen.idioma,''),
+        CASE WHEN procedencia.anio=2026 AND seccion_origen.nivel=11 THEN 'Inglés' END)
       END AS idioma_repite_11,
       CASE WHEN repeticion.es_undecimo THEN COALESCE(
         CASE WHEN anterior.nivel=11 AND anterior.anio=procedencia.anio THEN NULLIF(anterior.tecnologia,'') END,
