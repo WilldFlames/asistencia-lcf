@@ -45,12 +45,11 @@ async function permisos(usuario, db = pool) {
   const r = await db.query(`SELECT programa,coordinador FROM programas_equipo
     WHERE anio=$1 AND usuario_id=$2`, [ANIO,usuario.id]);
   const servicio = r.rows.find(x => x.programa === "servicio");
-  const guia = admin || activo && (await db.query(`SELECT 1 FROM seccion_guia_anio
-    WHERE anio=$1 AND profesor_id=$2 LIMIT 1`, [ANIO,usuario.id])).rowCount > 0;
+  const guia = activo && docentes.includes(usuario.rol) && (await seccionesGuia(db,usuario)).length > 0;
   const elecciones = admin || activo && r.rows.some(x => x.programa === "elecciones");
   const inicio = await db.query("SELECT iniciado_en FROM servicio_comunal_inicio WHERE anio=$1", [ANIO]);
   const iniciado = inicio.rows[0]?.iniciado_en ?? null;
-  return { admin, activo, guia, elecciones, iniciado,
+  return { admin, activo, guia, vista_previa_guia:admin && !activo, elecciones, iniciado,
     coordina:admin || !!(activo && servicio?.coordinador),
     tutor:!!(activo && iniciado && servicio && !servicio.coordinador) };
 }
@@ -127,19 +126,19 @@ async function padron(db, activo, {seccion = null, nivel = null, ids = null} = {
   return r.rows;
 }
 
-async function seccionesGuia(db, usuario, p) {
+async function seccionesGuia(db, usuario, vistaPrevia = false) {
   const r = await db.query(`SELECT s.id,s.nombre
     FROM secciones s JOIN secciones_anio sa ON sa.seccion_id=s.id AND sa.anio=$1 AND sa.activa
     LEFT JOIN seccion_guia_anio g ON g.seccion_id=s.id AND g.anio=sa.anio
-    WHERE $3::boolean OR g.profesor_id=$2 ORDER BY s.nivel,s.nombre`, [ANIO,usuario.id,p.admin]);
+    WHERE $3::boolean OR g.profesor_id=$2 ORDER BY s.nivel,s.nombre`, [ANIO,usuario.id,vistaPrevia]);
   return r.rows;
 }
 
 router.get("/guia", ruta(async (req,res) => {
   const usuario = req.session.usuario;
   const p = await permisos(usuario);
-  exigir(p.guia, 403, "La directiva se habilita en 2027 para la persona guía de la sección.");
-  const secciones = await seccionesGuia(pool,usuario,p);
+  exigir(p.guia || p.vista_previa_guia, 403, "La directiva se habilita en 2027 para la persona guía de la sección.");
+  const secciones = await seccionesGuia(pool,usuario,p.vista_previa_guia);
   if (!req.query.seccion) return res.json({secciones});
   const seccion = Number(req.query.seccion);
   exigir(secciones.some(s => s.id === seccion), 403, "Esa sección no está a tu cargo.");
@@ -154,7 +153,8 @@ router.put("/guia/:seccion", ruta(async (req,res) => {
   const {cargos,ids} = cargosRecibidos(req.body.cargos);
   await transaccion(async db => {
     const p = await permisos(usuario,db);
-    exigir(p.guia && (await seccionesGuia(db,usuario,p)).some(s => s.id === seccion), 403, "Esa sección no está a tu cargo.");
+    exigir(p.guia && (await seccionesGuia(db,usuario)).some(s => s.id === seccion), 403,
+      "Solo la persona guía puede guardar la directiva de su sección cuando 2027 está activo.");
     const elegibles = await padron(db,p.activo,{seccion,ids});
     exigir(elegibles.length === ids.length, 400, "Seleccioná estudiantes de la sección indicada.");
     const r = await db.query(`SELECT d.estudiante_id FROM directivas_seccion d JOIN tribunal_electoral t

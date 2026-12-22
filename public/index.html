@@ -920,12 +920,55 @@ tr:hover td{background:#f8fafc;}
 .pt-critical-flash{animation:ptAlertaCritica .72s ease-in-out infinite;background:#b91c1c!important;border:6px solid #facc15!important;color:#fff!important;max-width:760px!important;padding:28px!important}
 .pt-critical-flash #ptr-sub,.pt-critical-flash #ptr-detalle{color:#fff!important}
 
-  #prog-dialogo{width:min(630px,calc(100% - 24px));max-height:90vh;border:1px solid var(--border);border-radius:12px;padding:18px;overflow:auto}
-  #prog-dialogo::backdrop{background:#14294180}
-  #prog-dialogo fieldset{border:1px solid var(--border);border-radius:8px;margin:0 0 12px;padding:10px}
-  .prog-lista{display:grid;gap:6px;max-height:220px;overflow:auto}
-  .prog-grupo{border:1px solid var(--border);border-radius:8px;margin:10px 0;padding:12px}
-  #pp-tab-servicio-comunal[hidden], #prog-mi-directiva[hidden], [data-crear-lectivo][hidden]{display:none!important}
+  .prog-layout{width:100%;max-width:1040px;margin-inline:auto;display:grid;gap:16px;min-width:0}
+  .prog-layout .card{min-width:0;margin:0}
+  .prog-layout [hidden],#pp-tab-servicio-comunal[hidden],#prog-mi-directiva[hidden],[data-crear-lectivo][hidden]{display:none!important}
+  .prog-card{display:grid;gap:16px;padding:clamp(16px,3vw,26px)}
+  .prog-card h2,.prog-card h3{margin:0;color:var(--azul)}
+  .prog-card p,.prog-form p{font-size:13px;line-height:1.5}
+  .prog-nota{color:var(--muted)}
+  .prog-empty{padding:16px;background:#f6f9fc;border:1px dashed #cddbe8;border-radius:10px;color:var(--muted);text-align:center}
+  .prog-form,.prog-stack{display:grid;gap:16px;min-width:0}
+  .prog-cargos,.prog-filtros,.prog-horas-campos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+  .prog-horas-campos{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .prog-form .fg{gap:6px;min-width:0}
+  .prog-form .fg :is(input,select,textarea){width:100%;min-height:40px;padding:8px 10px;font:inherit;font-size:14px}
+  .prog-form .fg textarea{min-height:76px;resize:vertical}
+  .prog-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--border)}
+  .prog-actions .btn:disabled{opacity:.55;cursor:not-allowed}
+  .prog-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .prog-toolbar .prog-acciones{display:flex;gap:8px;flex-wrap:wrap}
+  #prog-dialogo{position:fixed;inset:0;margin:auto;width:min(690px,calc(100% - 32px));max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);min-width:0;border:1px solid var(--border);border-radius:16px;padding:0;overflow:hidden;background:var(--card);color:var(--text);box-shadow:0 22px 64px #0f29474d}
+  #prog-dialogo[open]{display:flex;flex-direction:column}
+  #prog-dialogo::backdrop{background:#112b47a6}
+  .prog-dialogo-cabecera{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:16px 22px;border-bottom:1px solid var(--border);background:#f6f9fc}
+  .prog-dialogo-cabecera h2{font-size:18px;line-height:1.3;color:var(--azul)}
+  .prog-dialogo-cuerpo{min-height:0;overflow:auto;overscroll-behavior:contain;padding:18px 22px 22px}
+  #prog-dialogo fieldset{min-width:0;border:1px solid var(--border);border-radius:10px;padding:10px}
+  #prog-dialogo legend{padding:0 6px;color:var(--azul);font-size:13px;font-weight:700}
+  .prog-lista{display:grid;max-height:200px;overflow:auto;overscroll-behavior:contain;background:#fff}
+  .prog-check-row{display:flex;gap:9px;align-items:center;padding:9px 7px;cursor:pointer;font-size:13px;line-height:1.4}
+  .prog-check-row+.prog-check-row{border-top:1px solid #edf2f7}
+  .prog-check-row:hover{background:#f1f7ff}
+  .prog-check-row input{width:16px;height:16px;flex:0 0 16px;accent-color:var(--azul2)}
+  .prog-check-row span{overflow-wrap:anywhere}
+  .prog-seccion{color:#315677;background:#e9f2fb;padding:2px 6px;border-radius:6px;font-size:11px;font-weight:700;white-space:nowrap}
+  .prog-seleccion{display:grid;gap:6px;background:#f1f7ff;border-radius:9px;padding:10px 12px;color:var(--azul);overflow-wrap:anywhere}
+  .prog-seleccion ul{padding-left:18px;font-size:13px;line-height:1.45}
+  .prog-grupo{border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+  .prog-grupo summary{cursor:pointer;color:var(--azul);line-height:1.5}
+  .prog-grupo .prog-stack{margin-top:12px}
+  .prog-grupo .prog-toolbar:empty{display:none}
+  .prog-historial{padding:8px 0 0 18px;line-height:1.5}
+  #prog-mi-directiva{margin-bottom:14px}
+  @media(max-width:560px){
+    .prog-cargos,.prog-filtros{grid-template-columns:1fr}
+    .prog-horas-campos .fg:first-child{grid-column:1/-1}
+    .prog-horas-campos{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .prog-dialogo-cabecera,.prog-dialogo-cuerpo{padding:14px}
+    #prog-grupo-form .prog-lista{max-height:148px}
+    .prog-actions>.btn{width:100%}
+  }
 </style>
 </head>
 <body>
@@ -1255,8 +1298,8 @@ tr:hover td{background:#f8fafc;}
   <button class="nav-btn" data-page="rendimiento" id="nav-rendimiento" onclick="goTo('rendimiento')" style="display:none"><span class="icon">🎯</span><span>Rendimiento</span></button>
   <button class="nav-btn" data-page="adecuaciones" id="nav-adecuaciones" onclick="goTo('adecuaciones')" style="display:none"><span class="icon">🧩</span><span>Adecuaciones</span></button>
   <button class="nav-btn" data-page="alerta-temprana" id="nav-alerta-temprana" onclick="goTo('alerta-temprana')" style="display:none"><span class="icon">🚨</span><span>Alerta Temprana</span></button>
-  <button class="nav-btn" data-page="directivas" id="nav-directivas" onclick="goTo('directivas')" style="display:none"><span>Directivas de sección</span></button>
-  <button class="nav-btn" data-page="servicio-comunal" id="nav-servicio-comunal" onclick="goTo('servicio-comunal')" style="display:none"><span>Servicio Comunal Estudiantil</span></button>
+  <button class="nav-btn" data-page="directivas" id="nav-directivas" onclick="goTo('directivas')" style="display:none"><span class="icon" aria-hidden="true">🗳️</span><span>Directivas de sección</span></button>
+  <button class="nav-btn" data-page="servicio-comunal" id="nav-servicio-comunal" onclick="goTo('servicio-comunal')" style="display:none"><span class="icon" aria-hidden="true">🤝</span><span>Servicio Comunal Estudiantil</span></button>
   <button class="nav-btn" data-page="epi" id="nav-epi" onclick="goTo('epi')" style="display:none"><span class="icon">🧠</span><span>EPI</span></button>
   <button class="nav-btn" data-page="caracterizacion" id="nav-caracterizacion" onclick="goTo('caracterizacion')" style="display:none"><span class="icon">🧭</span><span>Caracterización</span></button>
   <div class="sidebar-section" id="sec-gestion" style="display:none">Gestión</div>
@@ -1606,7 +1649,7 @@ tr:hover td{background:#f8fafc;}
 
 <!-- CONSULTA -->
 <div class="page" id="page-consulta">
-  <button id="prog-mi-directiva" class="btn btn-outline" onclick="progDirectiva()" hidden>Directiva de mi sección</button>
+  <button id="prog-mi-directiva" class="btn btn-outline" onclick="goTo('directivas')" hidden>Directiva de mi sección</button>
 
   <div class="card">
     <h2>🔍 Consulta de Estudiante</h2>
@@ -3915,12 +3958,32 @@ tr:hover td{background:#f8fafc;}
   <button class="btn btn-primary" onclick="giGuardarEncargado()">💾 Guardar encargado</button><h3 style="margin:22px 0 8px">Historial</h3><div id="et-lista" class="table-wrap"></div>
 </div></div>
 
-<div class="page" id="page-directivas"><div class="card">
-  <h2>Directivas de sección · 2027</h2><div id="alert-prog-elecciones" class="alert"></div><div id="prog-elecciones"></div>
-</div></div>
-<div class="page" id="page-servicio-comunal"><div class="card">
-  <h2>Servicio Comunal Estudiantil · 2027</h2><div id="alert-prog-servicio" class="alert"></div><div id="prog-servicio"></div>
-</div></div>
+<div class="page" id="page-directivas">
+  <div class="prog-layout">
+    <section class="card prog-card" id="prog-panel-guia" aria-labelledby="prog-titulo-guia" hidden>
+      <h2 id="prog-titulo-guia">Directiva de mi sección · 2027</h2>
+      <p id="prog-nota-guia" class="prog-nota" hidden>Vista previa de Administración. Los guías registran sus directivas cuando 2027 esté activo.</p>
+      <div id="alert-prog-guia" class="alert" role="status"></div>
+      <div id="prog-guia" class="prog-form"></div>
+    </section>
+    <div id="prog-elecciones" class="prog-stack" hidden></div>
+  </div>
+</div>
+<div class="page" id="page-servicio-comunal">
+  <div class="prog-layout">
+    <section class="card prog-card" aria-labelledby="prog-titulo-servicio">
+      <div class="prog-toolbar">
+        <div class="prog-stack" style="gap:4px">
+          <h2 id="prog-titulo-servicio">Servicio Comunal Estudiantil · 2027</h2>
+          <p id="prog-estado-servicio" class="prog-nota"></p>
+        </div>
+        <div class="prog-acciones" id="prog-acciones-servicio"></div>
+      </div>
+      <div id="alert-prog-servicio" class="alert" role="status"></div>
+      <div id="prog-servicio" class="prog-stack"></div>
+    </section>
+  </div>
+</div>
 <div class="page" id="page-epi"><div class="card">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">🧠 EPI — desde 2027</h2><p style="margin:4px 0;color:var(--muted)">Cada integrante registra recomendaciones y seguimientos en las alertas abiertas del nivel que tiene asignado.</p></div><select id="epi-nivel" onchange="giCargarEPI()"><option value="">Todos los niveles</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option></select></div>
   <div id="alert-epi" class="alert"></div><div id="epi-config" style="display:none;margin:14px 0;padding:12px;background:#f8fafc;border:1px solid var(--border);border-radius:8px"></div><div id="epi-lista" class="table-wrap"><div class="empty">Cargando…</div></div>
@@ -6446,7 +6509,7 @@ function goTo(page){
   if(page==="adecuaciones") iniciarAdecuaciones();
   if(page==="alerta-temprana") iniciarAlertaTemprana();
   if(page==="epi") giIniciarEPI();
-  if(page==="directivas") progCargarElecciones();
+  if(page==="directivas") progCargarDirectivas();
   if(page==="servicio-comunal") progCargarServicio();
   if(page==="caracterizacion") iniciarCaracterizacion();
   if(page==="extramuros") iniciarExtramuros();
@@ -29352,10 +29415,14 @@ async function convRegistrar(id,etapa){
 }
 </script>
 <dialog id="prog-dialogo" aria-labelledby="prog-dialogo-titulo">
-  <div style="display:flex;justify-content:space-between;gap:12px;align-items:center">
-    <h2 id="prog-dialogo-titulo"></h2><button class="btn btn-outline btn-sm" onclick="document.getElementById('prog-dialogo').close()">Cerrar</button>
+  <div class="prog-dialogo-cabecera">
+    <h2 id="prog-dialogo-titulo"></h2>
+    <button type="button" class="btn btn-outline btn-sm" onclick="this.closest('dialog').close()">Cerrar</button>
   </div>
-  <div id="alert-prog-dialogo" class="alert" role="status"></div><div id="prog-dialogo-contenido"></div>
+  <div class="prog-dialogo-cuerpo">
+    <div id="alert-prog-dialogo" class="alert" role="status"></div>
+    <div id="prog-dialogo-contenido"></div>
+  </div>
 </dialog>
 <script src="/programas-estudiantiles.js"></script>
 <script src="/extramuros.js"></script>
