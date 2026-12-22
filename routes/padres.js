@@ -374,6 +374,13 @@ router.post("/push/suscribir", requirePadre, async (req,res)=>{
 // ═══════════════════════════════════════════════════════════════════════════
 
 // ── Horario del hijo (grilla del año actual) ──────────────────────────────
+router.get("/hijo/:id/servicio-comunal", requirePadre, hijoDelPadre, async (req, res, next) => {
+  try {
+    const { servicioFamilia } = require("../utils/programas-estudiantiles");
+    res.set("Cache-Control","no-store").json(await servicioFamilia(pool, Number(req.params.id)));
+  } catch (error) { next(error); }
+});
+
 router.get("/hijo/:id/horario", requirePadre, hijoDelPadre, async (req, res) => {
   const anio = await obtenerAnioActivo();
   const lecciones = obtenerLecciones(anio);

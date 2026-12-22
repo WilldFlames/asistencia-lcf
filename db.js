@@ -193,11 +193,6 @@ async function initDB() {
         created_at      TIMESTAMP DEFAULT NOW()
       );
 
-      -- Índice único parcial: solo números activos (no eliminados) deben ser únicos
-      -- Esto permite reusar números de consecutivos eliminados
-      CREATE UNIQUE INDEX IF NOT EXISTS consecutivos_tipo_numero_activo
-        ON consecutivos(tipo, numero) WHERE eliminado=false;
-
       CREATE TABLE IF NOT EXISTS comedor_asistencia (
         id             SERIAL PRIMARY KEY,
         estudiante_id  INTEGER NOT NULL REFERENCES estudiantes(id) ON DELETE CASCADE,
@@ -729,12 +724,6 @@ async function initDB() {
     await client.query(`ALTER TABLE consecutivos DROP CONSTRAINT IF EXISTS consecutivos_tipo_check`);
     await client.query(`ALTER TABLE consecutivos ADD CONSTRAINT consecutivos_tipo_check
       CHECK(tipo IN ('oficio','circular','minuta','proceso','protocolo'))`);
-    try {
-      await client.query(`
-        CREATE UNIQUE INDEX IF NOT EXISTS consecutivos_tipo_numero_activo
-          ON consecutivos(tipo, numero) WHERE eliminado=false
-      `);
-    } catch(e) {}
     // Columnas faltantes en encargados (usadas en matrícula)
     await client.query(`ALTER TABLE encargados ADD COLUMN IF NOT EXISTS nacionalidad TEXT DEFAULT NULL`);
     await client.query(`ALTER TABLE encargados ADD COLUMN IF NOT EXISTS profesion TEXT DEFAULT NULL`);
@@ -3727,6 +3716,21 @@ async function initDB() {
     await client.query(`CREATE INDEX IF NOT EXISTS idx_conv_eventos_exp
       ON convocatoria_eventos(expediente_id,created_at DESC)`);
 
+    await client.query(`
+      ALTER TABLE consecutivos ADD COLUMN IF NOT EXISTS anio INTEGER;
+      UPDATE consecutivos c SET anio=p.anio FROM debidos_procesos p
+        WHERE c.id=p.consecutivo_id AND c.anio IS NULL;
+      UPDATE consecutivos c SET anio=p.anio FROM protocolos p
+        WHERE c.id=p.consecutivo_id AND c.anio IS NULL;
+      UPDATE consecutivos c SET anio=m.anio FROM minutas m
+        WHERE c.id=m.consecutivo_id AND c.anio IS NULL;
+      UPDATE consecutivos SET anio=EXTRACT(YEAR FROM fecha)::int WHERE anio IS NULL;
+      ALTER TABLE consecutivos ALTER COLUMN anio SET NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS consecutivos_anio_tipo_numero_activo
+        ON consecutivos(anio,tipo,numero) WHERE eliminado=false;
+      DROP INDEX IF EXISTS consecutivos_tipo_numero_activo
+    `);
+    await require("./utils/programas-estudiantiles").prepararProgramasEstudiantiles(client);
     console.log("✅ Base de datos lista");
   } finally {
     client.release();

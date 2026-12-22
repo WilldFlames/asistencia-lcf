@@ -16,6 +16,13 @@ La evolución se hizo por entregas incrementales. Se conservaron las compatibili
 - En Minutas de Orientación, la confidencialidad se establece por documento. El acceso a las minutas de alumnos sigue el nivel vigente y su orientación asignada, incluso al pasar de nivel. Mantener el flujo ordinario de minutas, PDFs y accesos auditados.
 - LCF Familias tiene su autenticación, habilitación individual y consulta de estado. El personal habilitado puede listar accesos activos y desactivar por familia o en bloque en el cierre anual. Mantener por separado habilitación, bloqueo de seguridad y cierre de sesiones.
 
+## Programas estudiantiles de 2027
+
+- Directiva de sección. Desde Consulta, cada persona guía elige estudiantes de sus secciones asignadas en 2027 para seis cargos. Administración configura el Comité de Elecciones Estudiantiles desde Asignaciones. El comité ve las directivas completas y configura el Tribunal con estudiantes matriculados que figuran como presidentes de esas directivas.
+- Servicio Comunal Estudiantil. Administración designa coordinación y tutores en Asignaciones. Coordinación prepara grupos de uno a seis estudiantes de décimo, de una o varias secciones, y asigna tutor y objetivo. El inicio general habilita los grupos para tutores y genera un aviso para cada familia. Tutoría registra participantes, fecha y duración. El cierre es individual a partir de 30 horas. La constancia requiere el cierre. LCF Familias muestra el avance y cada registro de horas.
+- Administración puede preparar y revisar ambos programas antes de aplicar Matrículas 2027. El acceso de las demás personas se habilita cuando 2027 está activo. El inicio general del servicio requiere ese curso activo.
+- Debidos Procesos, Pautas, Minutas y Consecutivos abren en el año activo. Al escoger un curso anterior, la consulta conserva los permisos del documento y sus datos originales. Desde 2027 cada serie de consecutivos arranca en 1 por curso lectivo. La migración conserva los números existentes.
+
 ## Año lectivo, asignaciones y horarios
 
 - Preparar secciones, docentes, guías, orientación, períodos oficiales, idioma, tecnologías, talleres y horario del año futuro sin afectar al año en curso. Aplicar el nuevo año solo desde el proceso de matrícula autorizado y con fechas completas. Las funciones de borrar horario y asignaciones se limitan al año seleccionado, muestran qué se borra y requieren confirmación. Una revisión de seguridad no ejecuta borrados.

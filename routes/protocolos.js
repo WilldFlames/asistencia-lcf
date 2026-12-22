@@ -4,6 +4,7 @@
 const router = require("express").Router();
 const { pool } = require("../db");
 const { requireAuth, requireRol } = require("../middleware/auth");
+const { anioConsulta, protegerConsultaHistorica } = require("../utils/consulta-lectiva");
 const { asignarConsecutivoInterno } = require("./consecutivos");
 const { obtenerAnioActivo } = require("../utils/lectivo");
 
@@ -131,9 +132,9 @@ router.get("/pendientes/orientador", requireAuth, async (req, res) => {
              ini.primer_apellido AS ini_ap1, ini.segundo_apellido AS ini_ap2, ini.nombre AS ini_nombre
       FROM protocolos p
       LEFT JOIN usuarios ini ON ini.id = p.iniciado_por
-      WHERE p.orientador_id = $1 AND p.estado = 'activo'
+      WHERE p.orientador_id = $1 AND p.anio=$2 AND p.estado = 'activo'
       ORDER BY p.updated_at DESC
-    `, [u.id]);
+    `, [u.id,await obtenerAnioActivo()]);
     res.json(r.rows.map(x => ({ ...x, pauta_nombre: PAUTAS[x.pauta]?.nombre })));
   } catch (e) {
     if (e.code === '42P01') return res.json([]);
@@ -142,12 +143,14 @@ router.get("/pendientes/orientador", requireAuth, async (req, res) => {
 });
 
 // ── LISTAR protocolos ──────────────────────────────────────────────────
+router.use("/:id", requireAuth, protegerConsultaHistorica(pool,"protocolos"));
+
 router.get("/", requireAuth, async (req, res) => {
   try {
     const u = req.session.usuario;
     const { estado } = req.query;
-    const where = [];
-    const params = [];
+    const where = ["p.anio = $1"];
+    const params = [await anioConsulta(req)];
     if (estado && estado !== 'todos') {
       params.push(estado);
       where.push(`p.estado = $${params.length}`);
@@ -276,7 +279,13 @@ router.post("/", requireAuth, async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const cons = await asignarConsecutivoInterno("protocolo", u.id, { estudiante_id: null, descripcion: PAUTAS[pauta].nombre });
+    const anio = await obtenerAnioActivo(client);
+    await client.query("SELECT pg_advisory_xact_lock($1)",[anio]);
+    if (anio!==await obtenerAnioActivo(client)) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({error:"Cambió el curso activo. Volvé a cargar el formulario."});
+    }
+    const cons = await asignarConsecutivoInterno("protocolo",u.id,{anio},client);
     if (!cons) throw new Error("No se pudo asignar consecutivo de protocolo (revisar capacidad).");
 
     // Autoasignar orientador desde la sección del afectado (si es interno).
@@ -296,7 +305,6 @@ router.post("/", requireAuth, async (req, res) => {
       if (ori.rows.length) orientadorFinal = ori.rows[0].orientador_id;
     }
 
-    const anio = await obtenerAnioActivo(client);
     const pR = await client.query(`
       INSERT INTO protocolos (consecutivo_id, numero, anio, pauta, iniciado_por, orientador_id)
       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *

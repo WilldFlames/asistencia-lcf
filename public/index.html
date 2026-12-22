@@ -919,6 +919,13 @@ tr:hover td{background:#f8fafc;}
 @keyframes ptAlertaCritica{0%,100%{transform:scale(1);box-shadow:0 0 0 0 #dc262699}50%{transform:scale(1.025);box-shadow:0 0 0 14px #dc262600}}
 .pt-critical-flash{animation:ptAlertaCritica .72s ease-in-out infinite;background:#b91c1c!important;border:6px solid #facc15!important;color:#fff!important;max-width:760px!important;padding:28px!important}
 .pt-critical-flash #ptr-sub,.pt-critical-flash #ptr-detalle{color:#fff!important}
+
+  #prog-dialogo{width:min(630px,calc(100% - 24px));max-height:90vh;border:1px solid var(--border);border-radius:12px;padding:18px;overflow:auto}
+  #prog-dialogo::backdrop{background:#14294180}
+  #prog-dialogo fieldset{border:1px solid var(--border);border-radius:8px;margin:0 0 12px;padding:10px}
+  .prog-lista{display:grid;gap:6px;max-height:220px;overflow:auto}
+  .prog-grupo{border:1px solid var(--border);border-radius:8px;margin:10px 0;padding:12px}
+  #pp-tab-servicio-comunal[hidden], #prog-mi-directiva[hidden], [data-crear-lectivo][hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -1058,6 +1065,7 @@ tr:hover td{background:#f8fafc;}
       <button class="pp-tab" data-tab="permisos" onclick="ppTab('permisos')"><span class="pp-tab-icon">🪪</span><span>Permisos</span></button>
       <button class="pp-tab" data-tab="horario" onclick="ppTab('horario')"><span class="pp-tab-icon">🕐</span><span>Horario</span></button>
       <button class="pp-tab" data-tab="citas" onclick="ppTab('citas')"><span class="pp-tab-icon">📅</span><span>Citas</span></button>
+      <button class="pp-tab" id="pp-tab-servicio-comunal" data-tab="servicio-comunal" onclick="ppTab('servicio-comunal')" hidden>Servicio Comunal</button>
     </div>
 
     <!-- INICIO: jornada de hoy + novedades -->
@@ -1170,6 +1178,7 @@ tr:hover td{background:#f8fafc;}
     </div>
 
     <!-- CITAS -->
+    <section class="pp-panel" id="pp-cont-servicio-comunal" style="display:none" aria-live="polite"></section>
     <div id="pp-cont-citas" style="display:none;">
       <div class="pp-home-grid">
         <section class="pp-panel">
@@ -1246,6 +1255,8 @@ tr:hover td{background:#f8fafc;}
   <button class="nav-btn" data-page="rendimiento" id="nav-rendimiento" onclick="goTo('rendimiento')" style="display:none"><span class="icon">🎯</span><span>Rendimiento</span></button>
   <button class="nav-btn" data-page="adecuaciones" id="nav-adecuaciones" onclick="goTo('adecuaciones')" style="display:none"><span class="icon">🧩</span><span>Adecuaciones</span></button>
   <button class="nav-btn" data-page="alerta-temprana" id="nav-alerta-temprana" onclick="goTo('alerta-temprana')" style="display:none"><span class="icon">🚨</span><span>Alerta Temprana</span></button>
+  <button class="nav-btn" data-page="directivas" id="nav-directivas" onclick="goTo('directivas')" style="display:none"><span>Directivas de sección</span></button>
+  <button class="nav-btn" data-page="servicio-comunal" id="nav-servicio-comunal" onclick="goTo('servicio-comunal')" style="display:none"><span>Servicio Comunal Estudiantil</span></button>
   <button class="nav-btn" data-page="epi" id="nav-epi" onclick="goTo('epi')" style="display:none"><span class="icon">🧠</span><span>EPI</span></button>
   <button class="nav-btn" data-page="caracterizacion" id="nav-caracterizacion" onclick="goTo('caracterizacion')" style="display:none"><span class="icon">🧭</span><span>Caracterización</span></button>
   <div class="sidebar-section" id="sec-gestion" style="display:none">Gestión</div>
@@ -1436,6 +1447,8 @@ tr:hover td{background:#f8fafc;}
         <button class="btn btn-success btn-sm" onclick="abrirFuncionInstitucional('lcf_familias')">📱 Asignar LCF Familias</button>
         <button class="btn btn-outline btn-sm" onclick="abrirFuncionInstitucional('comite_tecnico_asesor')">📝 Asignar Comité Técnico Asesor</button>
         <button class="btn btn-outline btn-sm" onclick="abrirFuncionInstitucional('comite_evaluacion')">📘 Asignar Comité de Evaluación (3)</button>
+        <button class="btn btn-outline btn-sm" onclick="progEquipo('elecciones')">Comité de Elecciones Estudiantiles</button>
+        <button class="btn btn-outline btn-sm" onclick="progEquipo('servicio')">Servicio Comunal Estudiantil</button>
       </div>
     </div>
   </div>
@@ -1593,6 +1606,8 @@ tr:hover td{background:#f8fafc;}
 
 <!-- CONSULTA -->
 <div class="page" id="page-consulta">
+  <button id="prog-mi-directiva" class="btn btn-outline" onclick="progDirectiva()" hidden>Directiva de mi sección</button>
+
   <div class="card">
     <h2>🔍 Consulta de Estudiante</h2>
     <p style="font-size:13px;color:var(--muted);margin-bottom:14px;">Buscá por cédula o primer apellido.</p>
@@ -3844,9 +3859,10 @@ tr:hover td{background:#f8fafc;}
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
       <h2 style="margin:0">🔢 Consecutivos</h2>
-      <button class="btn btn-primary btn-sm" onclick="abrirNuevoConsecutivo()">+ Nuevo Consecutivo</button>
+      <button class="btn btn-primary btn-sm" data-crear-lectivo="consec" onclick="abrirNuevoConsecutivo()">+ Nuevo Consecutivo</button>
     </div>
-    <div id="alert-consec" class="alert"></div>
+        <div class="fg" style="max-width:240px"><label for="consec-anio-consulta">Curso lectivo</label><select id="consec-anio-consulta" onchange="actualizarConsultaLectiva('consec');filtrarConsecutivos(consecTipoActivo)"></select></div>
+<div id="alert-consec" class="alert"></div>
     <!-- Filtros -->
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
       <button class="btn btn-outline btn-sm consec-tab active" onclick="filtrarConsecutivos('todos')">Todos</button>
@@ -3899,6 +3915,12 @@ tr:hover td{background:#f8fafc;}
   <button class="btn btn-primary" onclick="giGuardarEncargado()">💾 Guardar encargado</button><h3 style="margin:22px 0 8px">Historial</h3><div id="et-lista" class="table-wrap"></div>
 </div></div>
 
+<div class="page" id="page-directivas"><div class="card">
+  <h2>Directivas de sección · 2027</h2><div id="alert-prog-elecciones" class="alert"></div><div id="prog-elecciones"></div>
+</div></div>
+<div class="page" id="page-servicio-comunal"><div class="card">
+  <h2>Servicio Comunal Estudiantil · 2027</h2><div id="alert-prog-servicio" class="alert"></div><div id="prog-servicio"></div>
+</div></div>
 <div class="page" id="page-epi"><div class="card">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">🧠 EPI — desde 2027</h2><p style="margin:4px 0;color:var(--muted)">Cada integrante registra recomendaciones y seguimientos en las alertas abiertas del nivel que tiene asignado.</p></div><select id="epi-nivel" onchange="giCargarEPI()"><option value="">Todos los niveles</option><option>7</option><option>8</option><option>9</option><option>10</option><option>11</option></select></div>
   <div id="alert-epi" class="alert"></div><div id="epi-config" style="display:none;margin:14px 0;padding:12px;background:#f8fafc;border:1px solid var(--border);border-radius:8px"></div><div id="epi-lista" class="table-wrap"><div class="empty">Cargando…</div></div>
@@ -4089,7 +4111,7 @@ tr:hover td{background:#f8fafc;}
       <h2 style="margin:0;">⚖️ Debidos Procesos</h2>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="btn btn-outline" onclick="imprimirListadoDP()">🖨️ Imprimir listado</button>
-        <button class="btn btn-primary" onclick="abrirNuevoDP()">+ Nuevo Debido Proceso</button>
+        <button class="btn btn-primary" data-crear-lectivo="dp" onclick="abrirNuevoDP()">+ Nuevo Debido Proceso</button>
       </div>
     </div>
     <p style="font-size:12.5px;color:var(--muted);margin-bottom:14px;">
@@ -4112,7 +4134,8 @@ tr:hover td{background:#f8fafc;}
       <div id="dp-pendientes-lista" style="margin-top:6px;font-size:12.5px;"></div>
     </div>
 
-    <div id="alert-dp" class="alert"></div>
+        <div class="fg" style="max-width:240px"><label for="dp-anio-consulta">Curso lectivo</label><select id="dp-anio-consulta" onchange="actualizarConsultaLectiva('dp');dpCambiarTab(anioDeConsulta('dp')===ANIO_LECTIVO_ACTIVO?'en_curso':'')"></select></div>
+<div id="alert-dp" class="alert"></div>
     <div id="dp-lista-wrap"></div>
   </div>
 </div>
@@ -4483,7 +4506,7 @@ tr:hover td{background:#f8fafc;}
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="btn btn-outline" id="btn-config-centro" onclick="abrirConfigCentro()" style="display:none;">⚙️ Configurar Centro</button>
         <button class="btn btn-outline" onclick="imprimirListadoPautas()">🖨️ Imprimir listado</button>
-        <button class="btn btn-primary" onclick="abrirNuevoProtocolo()">+ Nueva Pauta</button>
+        <button class="btn btn-primary" data-crear-lectivo="prot" onclick="abrirNuevoProtocolo()">+ Nueva Pauta</button>
       </div>
     </div>
     <p style="font-size:12.5px;color:var(--muted);margin-bottom:14px;">
@@ -4504,7 +4527,8 @@ tr:hover td{background:#f8fafc;}
       <div id="prot-pendientes-lista" style="margin-top:6px;font-size:12.5px;"></div>
     </div>
 
-    <div id="alert-prot" class="alert"></div>
+        <div class="fg" style="max-width:240px"><label for="prot-anio-consulta">Curso lectivo</label><select id="prot-anio-consulta" onchange="actualizarConsultaLectiva('prot');protCambiarTab(anioDeConsulta('prot')===ANIO_LECTIVO_ACTIVO?'activo':'todos')"></select></div>
+<div id="alert-prot" class="alert"></div>
     <div id="prot-lista-wrap"></div>
   </div>
 </div>
@@ -4523,7 +4547,8 @@ tr:hover td{background:#f8fafc;}
     🔒 <strong>Privacidad:</strong> las minutas ordinarias las ven quien las creó y las personas presentes; Administración puede supervisarlas con auditoría. Los <strong>documentos confidenciales de Orientación</strong> solo son visibles para la persona orientadora responsable del nivel actual de los estudiantes vinculados y se trasladan automáticamente cuando cambian de nivel.
   </div>
 
-  <div id="alert-min" class="alert"></div>
+      <div class="fg" style="max-width:240px"><label for="min-anio-consulta">Curso lectivo</label><select id="min-anio-consulta" onchange="actualizarConsultaLectiva('min');minCambiarTab(anioDeConsulta('min')===ANIO_LECTIVO_ACTIVO?'en_curso':'')"></select></div>
+<div id="alert-min" class="alert"></div>
 
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
     <div style="display:flex;gap:4px;flex-wrap:wrap;" id="min-tabs">
@@ -4531,7 +4556,7 @@ tr:hover td{background:#f8fafc;}
       <button id="min-tab-finalizadas" class="min-tab-btn" onclick="minCambiarTab('finalizada')" style="padding:8px 16px;background:transparent;color:var(--muted);border:none;border-radius:6px 6px 0 0;cursor:pointer;font-size:13px;">✅ Finalizadas</button>
       <button id="min-tab-mias" class="min-tab-btn" onclick="minCambiarTab('mias')" style="padding:8px 16px;background:transparent;color:var(--muted);border:none;border-radius:6px 6px 0 0;cursor:pointer;font-size:13px;">👤 Mis minutas</button>
     </div>
-    <button class="btn btn-primary" onclick="abrirNuevaMinuta()">+ Nueva Minuta</button>
+    <button class="btn btn-primary" data-crear-lectivo="min" onclick="abrirNuevaMinuta()">+ Nueva Minuta</button>
   </div>
 
   <div class="table-wrap">
@@ -6421,6 +6446,8 @@ function goTo(page){
   if(page==="adecuaciones") iniciarAdecuaciones();
   if(page==="alerta-temprana") iniciarAlertaTemprana();
   if(page==="epi") giIniciarEPI();
+  if(page==="directivas") progCargarElecciones();
+  if(page==="servicio-comunal") progCargarServicio();
   if(page==="caracterizacion") iniciarCaracterizacion();
   if(page==="extramuros") iniciarExtramuros();
   if(page==="calificar")    iniciarCalificar();
@@ -6823,6 +6850,7 @@ async function iniciarApp(){
   }catch{}
 
   await configurarGestionEstudiantil();
+  await configurarProgramasEstudiantiles();
   await cargarCatalogos();
   // Cargar medidas activas para TODOS los roles (incluye profesores regulares)
   try{ allMedidasActivas = await api('/api/medidas/activas')||[]; }catch{}
@@ -12142,6 +12170,7 @@ async function matAplicarAnio(){
     try{ const vig=await api('/api/config-anio/vigente'); CALENDARIO_LECTIVO=vig.calendario||CALENDARIO_LECTIVO; }catch{}
     try{ await cargarCatalogos(); }catch(e){console.error("Catálogos del nuevo curso:",e);}
     await configurarGestionEstudiantil();
+  await configurarProgramasEstudiantiles();
     document.getElementById('mat-anio').innerHTML='';
     await iniciarMatricula(true);
   }catch(e){ sa("alert-mat", e.message, "danger"); }
@@ -12980,9 +13009,29 @@ async function cambiarEstadoHibrida(id, activa){
 // Estado global del módulo
 let dpEstadoActual = 'en_curso';
 
+function iniciarConsultaLectiva(modulo){
+  const selector=document.getElementById(modulo+'-anio-consulta');
+  const activo=ANIO_LECTIVO_ACTIVO;
+  const anios=activo>=2026?Array.from({length:activo-2026+1},(_,i)=>activo-i):[activo];
+  selector.replaceChildren(...anios.map(anio=>new Option(String(anio),String(anio))));
+  selector.value=String(activo);
+  actualizarConsultaLectiva(modulo);
+}
+
+function anioDeConsulta(modulo){
+  return Number(document.getElementById(modulo+'-anio-consulta')?.value)||ANIO_LECTIVO_ACTIVO;
+}
+
+function actualizarConsultaLectiva(modulo){
+  const vigente=anioDeConsulta(modulo)===ANIO_LECTIVO_ACTIVO;
+  document.querySelectorAll('button[data-crear-lectivo="'+modulo+'"]').forEach(b=>{b.hidden=!vigente;});
+  const pendientes=document.getElementById(modulo+'-pendientes-wrap');
+  if(pendientes)pendientes.hidden=!vigente;
+}
+
 async function imprimirListadoDP(){
   try{
-    const rows=(await api('/api/debidos-procesos'))||[];
+    const rows=(await api('/api/debidos-procesos?anio='+anioDeConsulta('dp')))||[];
     rows.sort((a,b)=>Number(a.anio)-Number(b.anio)||Number(a.numero)-Number(b.numero));
     const estados={en_curso:'Pendiente',resuelto:'Resuelto',desestimado:'Desestimado',conciliado:'Conciliado',archivado:'Archivado',pendiente_archivo:'Pendiente de archivo'};
     const body=`<p><strong>Total:</strong> ${rows.length} debido(s) proceso(s).</p><table class="tabla-reporte" style="font-size:8.5px;table-layout:fixed;width:100%"><thead><tr><th style="width:12%">Consecutivo</th><th style="width:24%">Estudiante</th><th style="width:20%">Inició</th><th style="width:20%">Completó / ejecutó</th><th style="width:11%">Fecha</th><th style="width:13%">Condición</th></tr></thead><tbody>${rows.map(x=>`<tr><td>N°${String(x.numero).padStart(3,'0')}-${x.anio}</td><td>${htmlSeguro(nombreEstudianteLista(x))}</td><td>${htmlSeguro(nombreDesdeCampos(x.ini_nombre,x.ini_ap1,x.ini_ap2,{vacio:'—'}))}</td><td>${htmlSeguro(nombreDesdeCampos(x.fin_nombre,x.fin_ap1,x.fin_ap2,{vacio:x.estado==='en_curso'?'Pendiente':'—'}))}</td><td>${fmtF(x.created_at)}</td><td>${htmlSeguro(estados[x.estado]||x.estado)}</td></tr>`).join('')}</tbody></table>`;
@@ -13013,6 +13062,7 @@ const DP_TIPOS_PASO = {
 };
 
 async function iniciarDebidosProcesos(){
+  iniciarConsultaLectiva("dp");
   await cargarDPPendientes();
   await cargarDPLista(dpEstadoActual);
 }
@@ -13034,7 +13084,7 @@ async function cargarDPLista(estado){
   const wrap = document.getElementById('dp-lista-wrap');
   wrap.innerHTML = '<div style="text-align:center;padding:20px;color:var(--muted);">Cargando...</div>';
   try{
-    const rows = await api(`/api/debidos-procesos?estado=${estado}`) || [];
+    const rows = await api(`/api/debidos-procesos?estado=${estado}&anio=${anioDeConsulta("dp")}`) || [];
     if(!rows.length){
       wrap.innerHTML = '<div style="text-align:center;padding:30px;color:var(--muted);font-size:13px;">Sin procesos en esta categoría.</div>';
       return;
@@ -13262,6 +13312,10 @@ async function abrirDPDetalle(procesoId){
   try {
     const d = await api(`/api/debidos-procesos/${procesoId}`);
     dpProcesoActual = d;
+    for (const boton of document.querySelectorAll('#modal-dp-detalle button[data-oculto-historico]')) {
+      boton.style.display=boton.dataset.ocultoHistorico;
+      delete boton.dataset.ocultoHistorico;
+    }
     const dp = d.proceso;
     const nro = `N°${String(dp.numero).padStart(3,'0')}-${dp.anio}`;
     const nombre = nombreDesdeCampos(dp.est_nombre,dp.est_ap1,dp.est_ap2);
@@ -13380,7 +13434,17 @@ async function abrirDPDetalle(procesoId){
     }
 
     renderDPPasos(d);
-    document.getElementById('alert-dpd').className = 'alert';
+    const historico = Number(dp.anio)!==ANIO_LECTIVO_ACTIVO;
+    if(historico) {
+      const detalle=document.getElementById('modal-dp-detalle');
+      for(const boton of detalle.querySelectorAll('button[onclick]')){
+        if(!/^(cerrarModal|imprimir)/.test(boton.getAttribute('onclick'))){
+          boton.dataset.ocultoHistorico=boton.style.display;
+          boton.style.display='none';
+        }
+      }
+      sa('alert-dpd','Curso lectivo histórico · Solo consulta.','warning',0);
+    } else document.getElementById('alert-dpd').className = 'alert';
     document.getElementById('modal-dp-detalle').classList.add('show');
   } catch(e) {
     alert('Error al cargar proceso: ' + e.message);
@@ -15160,6 +15224,7 @@ function minToggleConfidencial(prefijo){
 function minIdsConfidenciales(prefijo){minCapturarEstudiantes(prefijo);return [...minEstudiantesSeleccionados[prefijo]];}
 
 async function iniciarMinutas(){
+  iniciarConsultaLectiva("min");
   document.getElementById('alert-min').className = 'alert';
   await cargarMinutasLista(minEstadoActual);
 }
@@ -15179,9 +15244,9 @@ function minCambiarTab(estado){
 async function cargarMinutasLista(estado){
   const tbody = document.getElementById('min-tbody');
   tbody.innerHTML = '<tr><td colspan="8" class="empty">Cargando...</td></tr>';
-  let url = '/api/minutas';
-  if(estado === 'mias') url += '?mias=1';
-  else if(estado) url += `?estado=${encodeURIComponent(estado)}`;
+  let url = '/api/minutas?anio='+anioDeConsulta('min');
+  if(estado === 'mias') url += '&mias=1';
+  else if(estado) url += `&estado=${encodeURIComponent(estado)}`;
   try {
     minData = await api(url) || [];
     if(!minData.length){
@@ -15301,12 +15366,13 @@ async function abrirMinutaDetalle(id){
     // Botones según estado y permisos:
     //  - Editar / Finalizar / Añadir asistentes / Eliminar → solo el creador
     //  - Reabrir → creador (directo) o admin/administrativo (con justificación)
-    const esCreador = m.iniciada_por === ME.id;
+    const vigente = Number(m.anio)===ANIO_LECTIVO_ACTIVO;
+    const esCreador = vigente && m.iniciada_por === ME.id;
     const esStaff = ['admin','administrativo'].includes(ME.rol);
     const puedeEditar = esCreador && m.estado === 'en_curso';
     document.getElementById('btn-min-editar').style.display     = puedeEditar ? '' : 'none';
     document.getElementById('btn-min-finalizar').style.display  = puedeEditar ? '' : 'none';
-    document.getElementById('btn-min-reabrir').style.display    = ((esCreador || esStaff) && m.estado === 'finalizada') ? '' : 'none';
+    document.getElementById('btn-min-reabrir').style.display    = (vigente && (esCreador || esStaff) && m.estado === 'finalizada') ? '' : 'none';
     document.getElementById('btn-min-eliminar').style.display   = esCreador ? '' : 'none';
     document.getElementById('btn-min-add-presente').style.display = puedeEditar ? '' : 'none';
     document.getElementById('btn-min-add-ausente').style.display  = puedeEditar ? '' : 'none';
@@ -16654,7 +16720,7 @@ let protEstadoActual = 'activo';
 
 async function imprimirListadoPautas(){
   try{
-    const rows=(await api('/api/protocolos?estado=todos'))||[];
+    const rows=(await api('/api/protocolos?estado=todos&anio='+anioDeConsulta('prot')))||[];
     rows.sort((a,b)=>Number(a.anio)-Number(b.anio)||Number(a.numero)-Number(b.numero));
     const body=`<p><strong>Total:</strong> ${rows.length} pauta(s).</p><table class="tabla-reporte" style="font-size:7.5px;table-layout:fixed;width:100%"><thead><tr><th style="width:10%">Consecutivo</th><th style="width:17%">Estudiante(s)</th><th style="width:23%">Pauta</th><th style="width:17%">Inició</th><th style="width:17%">Completó / ejecutó</th><th style="width:8%">Fecha</th><th style="width:8%">Condición</th></tr></thead><tbody>${rows.map(x=>`<tr><td>N°${String(x.numero).padStart(3,'0')}-${x.anio}</td><td>${htmlSeguro(x.afectados_txt||'—')}</td><td style="overflow-wrap:anywhere">${htmlSeguro(x.pauta_nombre||x.pauta||'—')}</td><td>${htmlSeguro(nombreDesdeCampos(x.ini_nombre,x.ini_ap1,x.ini_ap2,{vacio:'—'}))}</td><td>${htmlSeguro(nombreDesdeCampos(x.fin_nombre,x.fin_ap1,x.fin_ap2,{vacio:x.estado==='activo'?'Pendiente':'—'}))}</td><td>${fmtF(x.created_at)}</td><td>${x.estado==='cerrado'?'Resuelto':'Pendiente'}</td></tr>`).join('')}</tbody></table>`;
     await imprimirPDFMEP('LISTADO DE PAUTAS',body,`listado_pautas_${fechaHoyCR()}.pdf`);
@@ -16692,6 +16758,7 @@ const FORMULARIO_NOMBRES = {
 };
 
 async function iniciarProtocolos(){
+  iniciarConsultaLectiva("prot");
   // Mostrar botón configurar centro solo a admin/administrativo
   if(['admin','administrativo'].includes(ME.rol)){
     document.getElementById('btn-config-centro').style.display = '';
@@ -16718,7 +16785,7 @@ async function cargarProtLista(estado){
   const wrap = document.getElementById('prot-lista-wrap');
   wrap.innerHTML = '<div style="text-align:center;padding:20px;color:var(--muted);">Cargando...</div>';
   try{
-    const rows = await api(`/api/protocolos?estado=${estado}`) || [];
+    const rows = await api(`/api/protocolos?estado=${estado}&anio=${anioDeConsulta("prot")}`) || [];
     if(!rows.length){
       wrap.innerHTML = '<div style="text-align:center;padding:30px;color:var(--muted);font-size:13px;">Sin pautas en esta categoría.</div>';
       return;
@@ -16751,7 +16818,7 @@ async function cargarProtLista(estado){
           </div>
           <div style="display:flex;gap:6px;">
             <button class="btn btn-primary btn-sm" style="flex:1;" onclick="abrirProtoDetalle(${p.id})">📋 Ver / Continuar</button>
-            ${['admin','administrativo'].includes(ME.rol) ? `<button class="btn btn-danger btn-sm" onclick="eliminarProto(${p.id}, ${p.numero}, ${p.anio})" title="Eliminar pauta (irreversible)">🗑️</button>` : ''}
+            ${Number(p.anio)===ANIO_LECTIVO_ACTIVO && ['admin','administrativo'].includes(ME.rol) ? `<button class="btn btn-danger btn-sm" onclick="eliminarProto(${p.id}, ${p.numero}, ${p.anio})" title="Eliminar pauta (irreversible)">🗑️</button>` : ''}
           </div>
         </div>`;
       }).join('') + '</div>';
@@ -16891,7 +16958,7 @@ function renderPersonasProto(d){
   const personas = d.personas || [];
   const dp = d.protocolo;
   const esStaff = ['admin','administrativo'].includes(ME.rol);
-  const puedeEditar = (esStaff || dp.iniciado_por === ME.id) && dp.estado === 'activo';
+  const puedeEditar = Number(dp.anio)===ANIO_LECTIVO_ACTIVO && (esStaff || dp.iniciado_por === ME.id) && dp.estado === 'activo';
 
   const lista = personas.map(pe => {
     const nombre = pe.estudiante_id
@@ -16914,7 +16981,7 @@ function renderFormsProto(d){
   const wrap = document.getElementById('pd-forms-lista');
   const dp = d.protocolo;
   const esStaff = ['admin','administrativo'].includes(ME.rol);
-  const puedeEditar = (esStaff || dp.iniciado_por === ME.id) && dp.estado === 'activo';
+  const puedeEditar = Number(dp.anio)===ANIO_LECTIVO_ACTIVO && (esStaff || dp.iniciado_por === ME.id) && dp.estado === 'activo';
 
   const items = d.formularios.map(f => {
     const nombre = FORMULARIO_NOMBRES[f.tipo] || f.tipo;
@@ -17733,6 +17800,7 @@ function imprimirFormProtocoloDirecto(formId, tipo){
 // consecutivos state (declarado al inicio del script)
 
 async function iniciarConsecutivos(){
+  iniciarConsultaLectiva("consec");
   const puedeCircular=ME.rol==='secretaria'||(ME.funciones_extra||[]).some(f=>f==='comite_evaluacion'||f==='comite_tecnico_asesor');
   const opCircular=document.getElementById('consec-opcion-circular');
   const tabCircular=document.getElementById('consec-tab-circular');
@@ -17780,7 +17848,7 @@ async function filtrarConsecutivos(tipo){
   const tbody=document.getElementById("consec-tbody");
   if(tbody) tbody.innerHTML='<tr><td colspan="7" class="empty">Cargando...</td></tr>';
   try{
-    const url = tipo==='todos' ? '/api/consecutivos' : '/api/consecutivos?tipo='+tipo;
+    const url = '/api/consecutivos?anio='+anioDeConsulta('consec')+(tipo==='todos'?'':'&tipo='+encodeURIComponent(tipo));
     const rows = await api(url)||[];
     consecData = rows;
     renderConsecutivos(rows, tipo);
@@ -17817,11 +17885,11 @@ function renderConsecutivos(rows, tipo){
     return `<tr style="border-left:4px solid ${tc.border};">
       <td style="font-weight:bold;color:var(--azul);">${c.numero}</td>
       <td><span style="background:${tc.bg};color:${tc.color};padding:2px 8px;border-radius:6px;font-size:12px;font-weight:bold;">${tipoLabel[c.tipo]||c.tipo}</span></td>
-      <td style="font-weight:bold;">${c.numero}</td>
+      <td style="font-weight:bold;">${c.numero}-${c.anio}</td>
       <td>${fmtF(c.fecha)}</td>
       <td>${sol||'—'}</td>
       <td style="font-size:12px;">${detalle}</td>
-      <td><button class="btn btn-danger btn-xs" onclick="eliminarConsec(${c.id})">🗑️</button></td>
+      <td>${Number(c.anio)===ANIO_LECTIVO_ACTIVO?'<button class="btn btn-danger btn-xs" onclick="eliminarConsec('+c.id+')">🗑️</button>':''}</td>
     </tr>`;
   }).join("");
 }
@@ -18689,6 +18757,7 @@ function ppMostrarFamilia(){
   ppHijoActual=hijos.find(h=>h.id===ppHijoActual?.id)||hijos[0]||null;
   document.getElementById("pp-detalle-tabs").style.display=ppHijoActual?"":"none";
   ppRenderHijosTabs();
+  progVerificarFamilia();
 }
 
 function ppRenderHijosTabs(){
@@ -18724,12 +18793,13 @@ function ppSelHijo(id){
   if(!h) return;
   ppHijoActual = h;
   ppRenderHijosTabs();
+  progVerificarFamilia();
   ppTab(ppTabActual);
 }
 
 function ppTab(tab){
   ppTabActual = tab;
-  ['inicio','horario','porteria','permisos','asistencia','conducta','avisos','citas'].forEach(t=>{
+  ['inicio','horario','porteria','permisos','asistencia','conducta','avisos','citas','servicio-comunal'].forEach(t=>{
     const c = document.getElementById(`pp-cont-${t}`);
     if(c) c.style.display = ppHijoActual && t===tab ? '' : 'none';
   });
@@ -18745,6 +18815,7 @@ function ppTab(tab){
   if(tab==='asistencia') ppCargarAsistencia();
   if(tab==='conducta')   ppCargarConducta();
   if(tab==='citas')      ppCargarCitas();
+  if(tab==='servicio-comunal') progVerServicioFamilia();
 }
 
 async function ppCargarInicio(){
@@ -29280,6 +29351,13 @@ async function convRegistrar(id,etapa){
   try{await api(`/api/convocatoria/materia/${id}/resultado`,'POST',body);sa('alert-conv','Resultado guardado y condición recalculada.','success');await convCargar();}catch(e){sa('alert-conv',e.message,'danger');}
 }
 </script>
+<dialog id="prog-dialogo" aria-labelledby="prog-dialogo-titulo">
+  <div style="display:flex;justify-content:space-between;gap:12px;align-items:center">
+    <h2 id="prog-dialogo-titulo"></h2><button class="btn btn-outline btn-sm" onclick="document.getElementById('prog-dialogo').close()">Cerrar</button>
+  </div>
+  <div id="alert-prog-dialogo" class="alert" role="status"></div><div id="prog-dialogo-contenido"></div>
+</dialog>
+<script src="/programas-estudiantiles.js"></script>
 <script src="/extramuros.js"></script>
 <script src="/gestion-estudiantil.js"></script>
 <script src="/pwa.js"></script>

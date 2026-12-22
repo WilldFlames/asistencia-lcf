@@ -19,6 +19,7 @@
 const express = require("express");
 const router = express.Router();
 const pool = require("../db").pool;
+const { anioConsulta, protegerConsultaHistorica } = require("../utils/consulta-lectiva");
 const { asignarConsecutivoInterno } = require("./consecutivos");
 const { obtenerAnioActivo } = require("../utils/lectivo");
 
@@ -126,9 +127,12 @@ function filtroVisibilidadSQL(paramIndexStart){
   ))`;
 }
 
+router.use("/:id", requireAuth, protegerConsultaHistorica(pool,"minutas"));
+
 router.get("/", requireAuth, async (req, res) => {
   const u = req.session.usuario;
-  const { estado, anio, mias } = req.query;
+  const { estado, mias } = req.query;
+  const anio = await anioConsulta(req);
   const where = []; const params = [];
   if (estado) { params.push(estado); where.push(`m.estado = $${params.length}`); }
   if (anio)   { params.push(parseInt(anio)); where.push(`m.anio = $${params.length}`); }
@@ -341,20 +345,16 @@ router.post("/", requireAuth, async (req, res) => {
     }
   }
 
-  // Asignar consecutivo tipo 'minuta'
-  let consec;
-  try {
-    consec = await asignarConsecutivoInterno("minuta", u.id, {
-      motivo_proceso: tema || 'Minuta de reunión',
-    });
-  } catch (e) {
-    return res.status(400).json({ error: "No se pudo asignar consecutivo: " + e.message });
-  }
-
   let client;
   try {
     client=await pool.connect();
     await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)",[anio]);
+    if (anio!==await obtenerAnioActivo(client)) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({error:"Cambió el curso activo. Volvé a cargar el formulario."});
+    }
+    const consec=await asignarConsecutivoInterno("minuta",u.id,{anio,motivo_proceso:tema || "Minuta de reunión"},client);
     const r = await client.query(`
       INSERT INTO minutas
         (consecutivo_id, numero, anio, iniciada_por,

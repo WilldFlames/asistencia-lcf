@@ -1,6 +1,8 @@
 const router = require("express").Router();
 const { pool } = require("../db");
 const { requireAuth } = require("../middleware/auth");
+const { obtenerAnioActivo, fechaCR } = require("../utils/lectivo");
+const { anioConsulta } = require("../utils/consulta-lectiva");
 
 const INICIO = { oficio: 181, circular: 1, minuta: 88, proceso: 50, protocolo: 1 };
 
@@ -50,9 +52,9 @@ router.get("/", requireAuth, canUse, async (req, res) => {
     JOIN usuarios u ON u.id=c.solicitante_id
     LEFT JOIN estudiantes e ON e.id=c.estudiante_id
     LEFT JOIN secciones s ON s.id=c.seccion_id
-    WHERE c.eliminado=false
+    WHERE c.eliminado=false AND c.anio=$1
   `;
-  const params = [];
+  const params = [await anioConsulta(req)];
   if(!puedeCircular(u)) q += ` AND c.tipo<>'circular'`;
   if(!esSecretaria){ params.push(u.id); q += ` AND c.solicitante_id=$${params.length}`; }
   if(tipo){ params.push(tipo); q += ` AND c.tipo=$${params.length}`; }
@@ -90,8 +92,9 @@ router.post("/", requireAuth, canUse, async (req, res) => {
   }
 
   const solicitante_id = (u.rol === "secretaria" && sol_id_body) ? sol_id_body : u.id;
-  const inicio = INICIO[tipo];
-  const fechaVal = fecha || new Date(new Date().toLocaleString('en-US',{timeZone:'America/Costa_Rica'})).toISOString().slice(0,10);
+  const anio = await obtenerAnioActivo();
+  const inicio = anio >= 2027 ? 1 : INICIO[tipo];
+  const fechaVal = fecha || fechaCR();
 
   // Reintentos con backoff — sin LOCK TABLE para evitar deadlocks
   for(let intento = 0; intento < 10; intento++){
@@ -107,26 +110,26 @@ router.post("/", requireAuth, canUse, async (req, res) => {
           SELECT $1::int AS numero
           UNION ALL
           SELECT c.numero+1 FROM consecutivos c
-          WHERE c.tipo=$2 AND c.eliminado=false AND c.numero >= $1
+          WHERE c.tipo=$2 AND c.anio=$14 AND c.eliminado=false AND c.numero >= $1
         ), siguiente AS (
           SELECT MIN(c.numero)::int AS numero FROM candidatos c
           WHERE NOT EXISTS (
             SELECT 1 FROM consecutivos usados
-            WHERE usados.tipo=$2 AND usados.numero=c.numero AND usados.eliminado=false
+            WHERE usados.tipo=$2 AND usados.anio=$14 AND usados.numero=c.numero AND usados.eliminado=false
           )
         )
         INSERT INTO consecutivos
           (tipo, numero, solicitante_id, fecha, destinatario, motivo_oficio, solicitado_por_cargo,
            estudiante_id, solicitante_cargo, seccion_id, motivo_proceso,
-           digitado_por_cargo, tipo_protocolo)
-        SELECT $2, siguiente.numero, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+           digitado_por_cargo, tipo_protocolo, anio)
+        SELECT $2, siguiente.numero, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
         FROM siguiente
         WHERE siguiente.numero IS NOT NULL
         RETURNING *
       `, [inicio, tipo, solicitante_id, fechaVal,
           destinatario||null, motivo_oficio||null, solicitado_por_cargo||null,
           estudiante_id||null, solicitante_cargo||null, seccion_id||null, motivo_proceso||null,
-          digitado_por_cargo||null, tipo_protocolo||null]);
+          digitado_por_cargo||null, tipo_protocolo||null,anio]);
 
       if(r.rows.length === 0){
         return res.status(400).json({ error:`No hay consecutivos disponibles para ${tipo}` });
@@ -152,8 +155,10 @@ router.delete("/:id", requireAuth, canUse, async (req, res) => {
   if(!justificacion || !justificacion.trim())
     return res.status(400).json({ error:"La justificación es obligatoria." });
   const u = req.session.usuario;
-  const r = await pool.query("SELECT solicitante_id,tipo FROM consecutivos WHERE id=$1", [req.params.id]);
+  const r = await pool.query("SELECT solicitante_id,tipo,anio FROM consecutivos WHERE id=$1", [req.params.id]);
   if(!r.rows.length) return res.status(404).json({ error:"No encontrado" });
+  if(Number(r.rows[0].anio)!==await obtenerAnioActivo())
+    return res.status(403).json({error:"El consecutivo histórico está disponible solo para consulta."});
   if(r.rows[0].tipo==='circular' && !puedeCircular(u))
     return res.status(403).json({error:'Sin permiso para modificar circulares.'});
   const esSecretaria = u.rol === "secretaria" || u.rol === "admin";
@@ -173,36 +178,38 @@ router.get("/tipos-protocolo", requireAuth, (req, res) => {
 
 // Helper exportable: asigna un consecutivo programáticamente desde otros módulos.
 // Devuelve { id, numero } o lanza error.
-async function asignarConsecutivoInterno(tipo, solicitanteId, datos = {}) {
+async function asignarConsecutivoInterno(tipo, solicitanteId, datos = {}, db = pool) {
   if (!INICIO[tipo]) throw new Error(`Tipo de consecutivo inválido: ${tipo}`);
-  const inicio = INICIO[tipo];
-  const fechaVal = new Date(new Date().toLocaleString('en-US',{timeZone:'America/Costa_Rica'})).toISOString().slice(0,10);
+  const anio = datos.anio ?? await obtenerAnioActivo(db);
+  const inicio = anio >= 2027 ? 1 : INICIO[tipo];
+  const fechaVal = fechaCR();
   for (let intento = 0; intento < 10; intento++) {
     if (intento > 0) await new Promise(r => setTimeout(r, 20 + Math.random() * 130));
     try {
-      const r = await pool.query(`
+      const r = await db.query(`
         WITH candidatos AS (
           SELECT $1::int AS numero
           UNION ALL
           SELECT c.numero+1 FROM consecutivos c
-          WHERE c.tipo=$2 AND c.eliminado=false AND c.numero >= $1
+          WHERE c.tipo=$2 AND c.anio=$8 AND c.eliminado=false AND c.numero >= $1
         ), siguiente AS (
           SELECT MIN(c.numero)::int AS numero FROM candidatos c
           WHERE NOT EXISTS (
             SELECT 1 FROM consecutivos usados
-            WHERE usados.tipo=$2 AND usados.numero=c.numero AND usados.eliminado=false
+            WHERE usados.tipo=$2 AND usados.anio=$8 AND usados.numero=c.numero AND usados.eliminado=false
           )
         )
         INSERT INTO consecutivos
           (tipo, numero, solicitante_id, fecha,
-           estudiante_id, motivo_proceso, seccion_id)
-        SELECT $2, siguiente.numero, $3, $4, $5, $6, $7
+           estudiante_id, motivo_proceso, seccion_id, anio)
+        SELECT $2, siguiente.numero, $3, $4, $5, $6, $7, $8
         FROM siguiente
         WHERE siguiente.numero IS NOT NULL
+        ON CONFLICT DO NOTHING
         RETURNING id, numero
       `, [inicio, tipo, solicitanteId, fechaVal,
-          datos.estudiante_id || null, datos.motivo_proceso || null, datos.seccion_id || null]);
-      if (!r.rows.length) throw new Error(`No hay consecutivos disponibles para ${tipo}`);
+          datos.estudiante_id || null, datos.motivo_proceso || null, datos.seccion_id || null, anio]);
+      if (!r.rows.length) continue;
       return r.rows[0];
     } catch (e) {
       if (e.code === "23505") continue; // colisión: reintentar

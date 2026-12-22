@@ -88,6 +88,7 @@ app.use("/api/adecuaciones",requireAuth, require("./routes/adecuaciones"));
 app.use("/api/alerta-temprana",requireAuth, require("./routes/alertaTemprana"));
 app.use("/api/gestion-estudiantil",requireAuth,require("./routes/gestionEstudiantil"));
 app.use("/api/epi",requireAuth,require("./routes/epi"));
+app.use("/api/programas-estudiantiles", requireAuth, require("./routes/programasEstudiantiles"));
 app.use("/api/extramuros",requireAuth, require("./routes/extramuros"));
 app.use("/api/tecnico-asesor",requireAuth,require("./routes/tecnicoAsesor"));
 app.use("/api/biblioteca",requireAuth,require("./routes/biblioteca"));

@@ -36,6 +36,12 @@ Cronología consolidada de las entregas y correcciones disponibles. Las reglas v
 | 10 de diciembre | Se recupera la tecnología del subgrupo o de la asistencia de Undécimo 2026 si falta en la ficha. Matrícula preselecciona 11-2 para repitentes de 11-3 de Francés cuando hay compatibilidad y cupo, e indica qué dato falta si el expediente requiere revisión. |
 | 10 de diciembre | En Décimo y Undécimo, Administración puede confirmar una excepción individual para nuevos o promovidos cuando se ocuparon sus 20 cupos, además del permiso vigente para repitentes. Se mantiene el máximo de 26 por sección y 13 por subgrupo y se registra quién autoriza. |
 
+## Preparación de programas estudiantiles para 2027
+
+- Se incorporaron Directivas de sección, el Comité de Elecciones Estudiantiles y el Tribunal Electoral.
+- Se incorporó Servicio Comunal Estudiantil con equipos, grupos de décimo, registro de horas por estudiante, cierre individual, constancias y consulta en LCF Familias.
+- Debidos Procesos, Pautas, Minutas y Consecutivos consultan por defecto el curso activo y ofrecen consulta histórica. Las series de consecutivos se reinician por curso desde 2027.
+
 ## Decisiones reemplazadas
 
 - Intentos tempranos de límites de convocatoria de 8 comunes o de 6/7 por nivel, y propuestas que contaban Conducta, pertenecen a etapas anteriores.

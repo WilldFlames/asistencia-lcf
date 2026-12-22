@@ -34,6 +34,7 @@
 const router = require("express").Router();
 const { pool } = require("../db");
 const { requireAuth, requireRol } = require("../middleware/auth");
+const { anioConsulta } = require("../utils/consulta-lectiva");
 const { asignarConsecutivoInterno } = require("./consecutivos");
 const { obtenerAnioActivo, obtenerRangoPeriodo } = require("../utils/lectivo");
 const { sincronizarExpedienteConductaAbierto } = require("../utils/sincronizar-expediente-conducta");
@@ -116,6 +117,8 @@ async function requireProcesoAccess(req, res, next) {
       return res.status(403).json({ error: "No tiene permiso para consultar este proceso." });
     }
 
+    if (!["GET","HEAD"].includes(req.method) && Number(dp.anio)!==await obtenerAnioActivo())
+      return res.status(403).json({error:"El debido proceso histórico está disponible solo para consulta."});
     req.debidoProceso = dp;
     next();
   } catch (error) {
@@ -189,8 +192,8 @@ router.get("/", requireAuth, async (req, res) => {
     const u = req.session.usuario;
     const { estado } = req.query;
 
-    let where = [];
-    let params = [];
+    let where = ["dp.anio = $1"];
+    let params = [await anioConsulta(req)];
     if (estado) {
       params.push(estado);
       where.push(`dp.estado = $${params.length}`);
@@ -265,9 +268,9 @@ router.get("/pendientes/mios", requireAuth, async (req, res) => {
     JOIN debidos_procesos dp ON dp.id = pp.proceso_id
     JOIN estudiantes e ON e.id = dp.estudiante_id
     LEFT JOIN secciones s ON s.id = e.seccion_id
-    WHERE (pp.asignado_a = $1 OR pp.orientador_sustituto_id=$1) AND dp.estado = 'en_curso' AND pp.completado = false
+    WHERE dp.anio=$2 AND (pp.asignado_a = $1 OR pp.orientador_sustituto_id=$1) AND dp.estado = 'en_curso' AND pp.completado = false
     ORDER BY dp.created_at DESC
-  `, [u.id]);
+  `, [u.id,await obtenerAnioActivo()]);
   res.json(r.rows);
 });
 
@@ -282,7 +285,7 @@ router.get("/pendientes/orientador", requireAuth, async (req, res) => {
     FROM debidos_procesos dp
     JOIN estudiantes e ON e.id = dp.estudiante_id
     LEFT JOIN secciones s ON s.id = e.seccion_id
-    WHERE dp.orientador_id = $1
+    WHERE dp.anio=$2 AND dp.orientador_id = $1
       AND dp.decision_sesion IS NOT NULL
       AND NOT EXISTS (
         SELECT 1 FROM dp_aprobaciones_orientador a
@@ -290,7 +293,7 @@ router.get("/pendientes/orientador", requireAuth, async (req, res) => {
       )
       AND dp.estado = 'en_curso'
     ORDER BY dp.updated_at DESC
-  `, [u.id]);
+  `, [u.id,await obtenerAnioActivo()]);
   const concR = await pool.query(`
     SELECT dp.id AS proceso_id, dp.numero, dp.anio, dp.decision_sesion,
            'conciliacion'::text AS tipo_pendiente, c.solicitado_en AS fecha_pendiente,
@@ -300,9 +303,9 @@ router.get("/pendientes/orientador", requireAuth, async (req, res) => {
     JOIN debidos_procesos dp ON dp.id = c.proceso_id
     JOIN estudiantes e ON e.id = dp.estudiante_id
     LEFT JOIN secciones s ON s.id = e.seccion_id
-    WHERE dp.orientador_id = $1 AND c.estado = 'pendiente' AND dp.estado = 'en_curso'
+    WHERE dp.anio=$2 AND dp.orientador_id = $1 AND c.estado = 'pendiente' AND dp.estado = 'en_curso'
     ORDER BY c.solicitado_en DESC
-  `, [u.id]);
+  `, [u.id,await obtenerAnioActivo()]);
   res.json([...r.rows, ...concR.rows].sort((a,b) => new Date(b.fecha_pendiente) - new Date(a.fecha_pendiente)));
 });
 
@@ -493,21 +496,17 @@ router.post("/", requireRol(...ROLES_INICIAR), async (req, res) => {
   const orientId = await getOrientadorDeSeccion(est.seccion_id);
   const anio = await obtenerAnioActivo();
 
-  // Asignar consecutivo tipo 'proceso'
-  let consec;
-  try {
-    consec = await asignarConsecutivoInterno("proceso", u.id, {
-      estudiante_id,
-      seccion_id: est.seccion_id,
-      motivo_proceso: "Debido proceso disciplinario"
-    });
-  } catch (e) {
-    return res.status(400).json({ error: "No se pudo asignar consecutivo: " + e.message });
-  }
-
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)",[anio]);
+    if (anio!==await obtenerAnioActivo(client)) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({error:"Cambió el curso activo. Volvé a cargar el formulario."});
+    }
+    const consec = await asignarConsecutivoInterno("proceso",u.id,{
+      anio,estudiante_id,seccion_id:est.seccion_id,motivo_proceso:"Debido proceso disciplinario"
+    },client);
     // Crear el proceso (incluye datos del ofendido)
     const dpR = await client.query(`
       INSERT INTO debidos_procesos
