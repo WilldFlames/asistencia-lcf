@@ -92,7 +92,14 @@ function containsMarkup(value) {
 
 function rejectActiveMarkup(req, res, next) {
   if (!UNSAFE_METHODS.has(req.method) || !req.path.startsWith("/api/")) return next();
-  if (containsMarkup(req.body)) {
+  const camposOpacos = req.method === "POST" && (
+    /^\/api\/(auth|padres)\/login\/?$/i.test(req.path) ||
+    /^\/api\/(auth|padres)\/cambiar-password\/?$/i.test(req.path) ||
+    /^\/api\/recuperacion\/confirmar\/?$/i.test(req.path)
+  );
+  const datos = camposOpacos ? Object.fromEntries(Object.entries(req.body || {}).filter(([k,v]) =>
+    typeof v !== "string" || !["password","password_actual","password_nuevo"].includes(k))) : req.body;
+  if (containsMarkup(datos)) {
     return res.status(400).json({ error: "El contenido incluye marcado activo no permitido." });
   }
   next();
@@ -110,7 +117,7 @@ function hideProductionErrors(req, res, next) {
   next();
 }
 
-function createRateLimiter({ windowMs, max, message }) {
+function createRateLimiter({ windowMs, max, message, porIdentidad = true }) {
   const attempts = new Map();
 
   function cleanup(now) {
@@ -123,7 +130,7 @@ function createRateLimiter({ windowMs, max, message }) {
   const middleware = (req, res, next) => {
     const now = Date.now();
     cleanup(now);
-    const identity = String(req.body?.cedula || "").replace(/[^0-9A-Za-z]/g, "").toLowerCase();
+    const identity = porIdentidad ? String(req.body?.cedula || "").replace(/[^0-9A-Za-z]/g, "").toLowerCase() : "";
     const key = `${req.ip || req.socket?.remoteAddress || "unknown"}:${identity}`;
     let entry = attempts.get(key);
     if (!entry || entry.resetAt <= now) entry = { count: 0, resetAt: now + windowMs };
@@ -141,7 +148,7 @@ function createRateLimiter({ windowMs, max, message }) {
   };
 
   middleware.reset = req => {
-    const identity = String(req.body?.cedula || "").replace(/[^0-9A-Za-z]/g, "").toLowerCase();
+    const identity = porIdentidad ? String(req.body?.cedula || "").replace(/[^0-9A-Za-z]/g, "").toLowerCase() : "";
     const key = `${req.ip || req.socket?.remoteAddress || "unknown"}:${identity}`;
     attempts.delete(key);
   };

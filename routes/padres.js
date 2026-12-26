@@ -1,6 +1,9 @@
 const router = require("express").Router();
 const bcrypt = require("bcryptjs");
 const { pool } = require("../db");
+const { cambiarPasswordConActual, errorPasswordNueva } = require("../utils/contrasenas");
+const { notasPublicadasFamilia } = require("../utils/evaluaciones-familias");
+const { crearRouterContacto } = require("./contacto-familias");
 const { obtenerLecciones } = require("./horarios");
 const {
   fechaCR,
@@ -260,29 +263,39 @@ router.post("/login", loginPadresLimiter, async (req, res) => {
   res.json({ ok: true, primer_login: primerLogin, es_personal: esPersonal, padre: padreSesion, hijos });
 });
 
-router.post("/cambiar-password", requirePadre, async (req, res) => {
+router.post("/cambiar-password", requirePadre, async (req, res, next) => {
   const { password_actual, password_nuevo } = req.body;
-  if(!password_nuevo || password_nuevo.length < 10)
-    return res.status(400).json({ error: "La nueva contraseña debe tener al menos 10 caracteres" });
-  const ced = req.session.padre.cedula;
-  // Si es también personal del liceo, su contraseña la maneja el sistema de
-  // usuarios (no la puede cambiar desde el portal de padres — debería hacerlo
-  // desde su perfil como docente).
-  if(req.session.padre.es_personal){
-    return res.status(400).json({ error: "Como docente/personal del liceo, la contraseña se cambia desde su cuenta como funcionario(a), no desde el portal de padres." });
-  }
-  const acc = await pool.query("SELECT * FROM padres_acceso WHERE cedula=$1", [ced]);
-  if(!acc.rows.length) return res.status(404).json({ error: "Cuenta no encontrada" });
-  const ok = await bcrypt.compare(password_actual || "", acc.rows[0].password_hash);
-  if(!ok) return res.status(401).json({ error: "Contraseña actual incorrecta" });
-  const hash = await bcrypt.hash(password_nuevo, 10);
-  await pool.query("UPDATE padres_acceso SET password_hash=$1, primer_login=false WHERE cedula=$2", [hash, ced]);
-  const padreSesion = { ...req.session.padre };
-  await regenerateSession(req);
-  req.session.padre = padreSesion;
-  await saveSession(req);
-  await pool.query("UPDATE padres_acceso SET sid_activo=$1 WHERE cedula=$2", [req.sessionID, ced]);
-  res.json({ ok: true });
+  if (typeof password_actual !== "string" || !password_actual)
+    return res.status(400).json({ error: "Ingresá la contraseña actual." });
+  const error = errorPasswordNueva(password_nuevo);
+  if (error) return res.status(400).json({ error });
+  const padre = req.session.padre;
+  const ced = padre.cedula;
+  const sid = req.sessionID;
+  try {
+    // El personal que también es encargado conserva una sola contraseña.
+    const personal = await pool.query(`SELECT id,password_hash,
+      activo AND NOT COALESCE(eliminado,false) AS habilitado FROM usuarios WHERE cedula=$1`, [ced]);
+    if (personal.rows[0] && !personal.rows[0].habilitado)
+      return res.status(403).json({ error:"La cuenta de personal está inactiva." });
+    const cuenta = personal.rowCount
+      ? { ...personal.rows[0], tipo:"personal" }
+      : (await pool.query(`SELECT id,password_hash,sid_activo,'familia' AS tipo
+          FROM padres_acceso WHERE cedula=$1 AND sid_activo=$2`, [ced,sid])).rows[0];
+    const hash = await cambiarPasswordConActual(pool, cuenta, password_actual, password_nuevo);
+    if (!hash) return res.status(401).json({ error: "La contraseña actual es incorrecta." });
+    await regenerateSession(req);
+    req.session.padre = { ...padre, es_personal: personal.rowCount > 0 };
+    await saveSession(req);
+    const vigente = await pool.query(`UPDATE padres_acceso p SET sid_activo=$1
+      WHERE p.cedula=$2 AND p.sid_activo=$3 AND p.activo AND p.servicio_habilitado
+        AND CASE WHEN $4::boolean THEN EXISTS (
+          SELECT 1 FROM usuarios u WHERE u.cedula=p.cedula AND u.password_hash=$5 AND u.activo AND NOT COALESCE(u.eliminado,false)
+        ) ELSE p.password_hash=$5 END RETURNING p.id`, [req.sessionID, ced, sid, personal.rowCount > 0, hash]);
+    if (!vigente.rowCount)
+      return res.status(401).json({ error:"La sesión ya no está activa. Ingresá con tu contraseña nueva." });
+    res.json({ ok: true });
+  } catch (err) { next(err); }
 });
 
 router.post("/logout", async (req, res) => {
@@ -378,6 +391,16 @@ router.get("/hijo/:id/servicio-comunal", requirePadre, hijoDelPadre, async (req,
   try {
     const { servicioFamilia } = require("../utils/programas-estudiantiles");
     res.set("Cache-Control","no-store").json(await servicioFamilia(pool, Number(req.params.id)));
+  } catch (error) { next(error); }
+});
+
+router.use("/hijo/:id/mensajes", requirePadre, hijoDelPadre, crearRouterContacto("familia"));
+
+router.get("/hijo/:id/notas", requirePadre, hijoDelPadre, async (req,res,next) => {
+  try {
+    const anio = await obtenerAnioActivo();
+    const materias = await notasPublicadasFamilia(pool,req.hijo.id,anio);
+    res.set("Cache-Control","no-store").json({anio,materias});
   } catch (error) { next(error); }
 });
 
@@ -736,6 +759,7 @@ router.get("/hijo/:id/conducta", requirePadre, hijoDelPadre, async (req, res) =>
 // ── Anuncios para el padre (todos o secciones de sus hijos) ───────────────
 router.get("/anuncios", requirePadre, async (req, res) => {
   const hijos = await hijosDe(req.session.padre.cedula);
+  const anio = await obtenerAnioActivo();
   const secIds = hijos.map(h=>h.seccion_id).filter(Boolean);
   const estIds = hijos.map(h=>h.id).filter(Boolean);
   const r = await pool.query(`
@@ -745,9 +769,9 @@ router.get("/anuncios", requirePadre, async (req, res) => {
       WHERE a.activo=true AND (a.para_todos=true OR a.secciones && $1::int[])
       UNION ALL
       SELECT 'aviso-'||af.id AS id,af.titulo,af.cuerpo,false AS para_todos,ARRAY[]::int[] AS secciones,af.created_at,af.tipo
-      FROM avisos_familia af WHERE af.estudiante_id=ANY($2::int[])
+      FROM avisos_familia af WHERE af.estudiante_id=ANY($2::int[]) AND (af.anio IS NULL OR af.anio=$3)
     ) avisos ORDER BY created_at DESC LIMIT 50
-  `, [secIds.length ? secIds : [0],estIds.length?estIds:[0]]);
+  `, [secIds.length ? secIds : [0],estIds.length?estIds:[0],anio]);
   res.json(r.rows);
 });
 

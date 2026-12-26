@@ -1,6 +1,7 @@
 const router = require("express").Router();
 const bcrypt = require("bcryptjs");
 const { pool } = require("../db");
+const { cambiarPasswordConActual, errorPasswordNueva } = require("../utils/contrasenas");
 const {
   createRateLimiter,
   regenerateSession,
@@ -88,16 +89,16 @@ router.get("/me", async (req, res) => {
 router.post("/cambiar-password", async (req, res) => {
   if (!req.session?.usuario) return res.status(401).json({ error: "No autorizado" });
   const { password_actual, password_nuevo } = req.body;
-  if (!password_actual || !password_nuevo)
+  if (typeof password_actual !== "string" || !password_actual)
     return res.status(400).json({ error: "Datos incompletos" });
-  if (password_nuevo.length < 10)
-    return res.status(400).json({ error: "La nueva contraseña debe tener al menos 10 caracteres" });
+  const error = errorPasswordNueva(password_nuevo);
+  if (error) return res.status(400).json({ error });
   try {
-    const r = await pool.query("SELECT password_hash FROM usuarios WHERE id=$1", [req.session.usuario.id]);
-    const ok = await bcrypt.compare(password_actual, r.rows[0].password_hash);
-    if (!ok) return res.status(401).json({ error: "La contraseña actual es incorrecta" });
-    const hash = await bcrypt.hash(password_nuevo, 10);
-    await pool.query("UPDATE usuarios SET password_hash=$1, primer_login=false WHERE id=$2", [hash, req.session.usuario.id]);
+    const r = await pool.query(`SELECT id,password_hash FROM usuarios
+      WHERE id=$1 AND activo AND NOT COALESCE(eliminado,false)`, [req.session.usuario.id]);
+    const cuenta = r.rows[0] && { ...r.rows[0], tipo:"personal" };
+    if (!await cambiarPasswordConActual(pool, cuenta, password_actual, password_nuevo))
+      return res.status(401).json({ error: "La contraseña actual es incorrecta." });
     const usuarioSesion = { ...req.session.usuario, primer_login: false };
     await regenerateSession(req);
     req.session.usuario = usuarioSesion;

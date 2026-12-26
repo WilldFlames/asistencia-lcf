@@ -17,6 +17,9 @@ function estadoConfiguracion(){return {configurada:estaConfigurado(),publicKey:e
 
 function destinoNotificacion(n){
   const destino=String(n.destino||"");
+  if(destino.startsWith("mensaje-familia:")){
+    return `/personal?app=personal&abrir=mensajes&chat=${encodeURIComponent(destino.split(":")[1]||"")}`;
+  }
   if(destino.startsWith("alerta-temprana:")){
     const ref=destino.split(":")[1]||"";
     return `/personal?app=personal&abrir=alerta-temprana&ref=${encodeURIComponent(ref)}`;

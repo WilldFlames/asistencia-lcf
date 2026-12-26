@@ -3,6 +3,9 @@ const { pool } = require("../db");
 const { requireAuth, requireRol } = require("../middleware/auth");
 const { obtenerAnioActivo, obtenerPeriodoActual } = require("../utils/lectivo");
 const { calcularPromediosInstitucional } = require("./calificaciones");
+const { crearRouterContacto } = require("./contacto-familias");
+
+router.use("/familias", requireAuth, crearRouterContacto("docente"));
 
 // ── HELPERS ───────────────────────────────────────────────────────────────────
 const informeSelect = (whereClause) => `

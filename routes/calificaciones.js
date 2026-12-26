@@ -3,6 +3,8 @@ const { pool } = require("../db");
 const { requireAuth } = require("../middleware/auth");
 const { obtenerAnioActivo, obtenerRangoPeriodo } = require("../utils/lectivo");
 const { aporteEvaluacion, valorVirtualPrueba } = require("../utils/calculo-calificaciones");
+const { TIPOS_PUBLICABLES, padronEvaluacion, notasPublicables } = require("../utils/evaluaciones-familias");
+const { estaConfigurado, notificarEstudiante } = require("../utils/push-familias");
 
 // Año actual en zona horaria de Costa Rica (UTC-6)
 // ── Política de acceso del módulo de Calificaciones ────────────────────
@@ -299,9 +301,10 @@ async function verificarAsignacion(profesor_id, seccion_id, materia_id, subgrupo
 }
 
 // Helper: verifica que la evaluación exista Y pertenezca al usuario logueado.
-async function getEvaluacionMia(u, evaluacion_id) {
-  const anio=await obtenerAnioActivo();
-  const r = await pool.query("SELECT * FROM evaluaciones WHERE id=$1 AND anio=$2", [evaluacion_id,anio]);
+async function getEvaluacionMia(u, evaluacion_id, db=pool, bloquear=false) {
+  const anio=await obtenerAnioActivo(db);
+  const r = await db.query(`SELECT *,fecha::text AS fecha_texto FROM evaluaciones
+    WHERE id=$1 AND anio=$2 ${bloquear ? "FOR UPDATE" : ""}`, [evaluacion_id,anio]);
   if (!r.rows.length) return { err: 404, msg: "Evaluación no encontrada." };
   if (Number(r.rows[0].profesor_id) !== Number(u.id)) {
     return { err: 403, msg: "Esta evaluación no te pertenece." };
@@ -323,6 +326,7 @@ router.get("/evaluaciones", requireAuth, async (req, res) => {
     const r = await pool.query(`
       SELECT e.*,
         (SELECT COUNT(*) FROM indicadores i WHERE i.evaluacion_id = e.id) AS cant_indicadores,
+        (SELECT COUNT(*)::int FROM evaluaciones_notas_publicadas np WHERE np.evaluacion_id=e.id) AS cant_publicadas,
         CASE
           WHEN e.tipo='examen' THEN (SELECT COUNT(*) FROM notas_examen nx WHERE nx.evaluacion_id=e.id AND nx.puntos_obtenidos IS NOT NULL)
           ELSE (SELECT COUNT(DISTINCT ni.estudiante_id) FROM notas_indicador ni WHERE ni.evaluacion_id=e.id AND ni.puntaje IS NOT NULL)
@@ -541,6 +545,96 @@ router.get("/evaluaciones/:id", requireAuth, async (req, res) => {
   res.json({ evaluacion: row, indicadores: inds.rows });
 });
 
+async function registrarAvisoEvaluacion(db, ev, ids, {tipo,titulo,cuerpo,destino}) {
+  if (!ids.length) return [];
+  const {rows} = await db.query(`INSERT INTO avisos_familia(estudiante_id,tipo,titulo,cuerpo,url,clave,anio)
+    SELECT estudiante,$3,$4,$5,$6,'evaluacion-'||$3||'-'||$1::int||'-'||estudiante,$7
+    FROM unnest($2::int[]) AS destinatarios(estudiante)
+    ON CONFLICT(clave) DO NOTHING RETURNING estudiante_id`, [ev.id,ids,tipo,titulo,cuerpo,destino,ev.anio]);
+  return rows.map(a=>a.estudiante_id);
+}
+
+async function avisarDispositivos(ids, datos) {
+  if (!estaConfigurado()) return;
+  for (let i=0; i<ids.length; i+=6) {
+    await Promise.all(ids.slice(i,i+6).map(id => notificarEstudiante(id,datos)));
+  }
+}
+
+router.post("/evaluaciones/:id/familias/:accion", requireAuth, async (req,res,next) => {
+  const {accion} = req.params;
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id<1 || id>2147483647 || !["avisar","publicar","retirar"].includes(accion))
+    return res.status(400).json({error:"Acción de evaluación inválida."});
+  const u = req.session.usuario;
+  let client;
+  let entrega;
+  let respuesta;
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN");
+    const {row:ev,err,msg} = await getEvaluacionMia(u,id,client,true);
+    if (err) throw Object.assign(new Error(msg),{status:err});
+    if (accion !== "avisar" && !TIPOS_PUBLICABLES.has(ev.tipo))
+      throw Object.assign(new Error("Podés publicar notas de tareas, exámenes y proyectos."),{status:400});
+    if (accion === "retirar") {
+      await client.query("DELETE FROM evaluaciones_notas_publicadas WHERE evaluacion_id=$1",[id]);
+      await client.query("DELETE FROM avisos_familia WHERE starts_with(clave,'evaluacion-notas_publicadas-'||$1::int||'-')",[id]);
+      respuesta = {ok:true,publicadas:0};
+    } else {
+      const asig = await verificarAsignacion(u.id,ev.seccion_id,ev.materia_id,ev.subgrupo,ev.periodo,client,ev.anio);
+      if (!asig) throw Object.assign(new Error("Sin acceso a esta asignación."),{status:403});
+      const padron = await padronEvaluacion(client,ev);
+      if (!padron.length) throw Object.assign(new Error("No hay estudiantes activos en esta asignación."),{status:409});
+      if (accion === "avisar") {
+        const etiqueta = {examen:"Examen",tarea:"Tarea",proyecto:"Proyecto",cotidiano:"Trabajo cotidiano"}[ev.tipo];
+        const titulo = `${etiqueta} de ${asig.materia_nombre}`;
+        const fecha = ev.tipo==="tarea" || ev.tipo==="proyecto" ? "Entrega" : "Fecha";
+        const fechaFormateada = new Intl.DateTimeFormat("es-CR",{dateStyle:"long",timeZone:"UTC"})
+          .format(new Date(ev.fecha_texto+"T12:00:00Z"));
+        const destino = "/?app=familias&abrir=avisos";
+        const ids = await registrarAvisoEvaluacion(client,ev,padron,{
+          tipo:"actividad_asignada",titulo,destino,
+          cuerpo:[ev.nombre,`${fecha}: ${fechaFormateada}`,ev.descripcion].filter(Boolean).join("\n")
+        });
+        if (ids.length) await client.query("UPDATE evaluaciones SET aviso_familias_en=NOW() WHERE id=$1",[id]);
+        entrega = {ids,datos:{title:titulo,body:"Hay una actividad nueva. Consultá el detalle en Avisos.",url:destino}};
+        respuesta = {ok:true,avisadas:ids.length};
+      } else {
+        const notas = await notasPublicables(client,ev,padron);
+        if (!notas.length) throw Object.assign(new Error("Primero guardá al menos una calificación de esta evaluación."),{status:409});
+        await client.query(`WITH retiradas AS (
+          DELETE FROM evaluaciones_notas_publicadas WHERE evaluacion_id=$1
+            AND estudiante_id=ANY($2::int[]) AND NOT(estudiante_id=ANY($3::int[]))
+          RETURNING estudiante_id
+        ) DELETE FROM avisos_familia af USING retiradas
+          WHERE af.clave='evaluacion-notas_publicadas-'||$1::int||'-'||retiradas.estudiante_id`,
+          [id,padron,notas.map(n=>n.estudiante_id)]);
+        const escritas = await client.query(`INSERT INTO evaluaciones_notas_publicadas(evaluacion_id,estudiante_id,nota)
+          SELECT $1,estudiante_id,nota FROM jsonb_to_recordset($2::jsonb) AS entrada(estudiante_id int,nota jsonb)
+          ON CONFLICT(evaluacion_id,estudiante_id) DO UPDATE SET nota=EXCLUDED.nota,publicada_en=NOW()
+          WHERE evaluaciones_notas_publicadas.nota IS DISTINCT FROM EXCLUDED.nota
+          RETURNING estudiante_id`,[id,JSON.stringify(notas)]);
+        const destino = "/?app=familias&abrir=notas";
+        const ids = await registrarAvisoEvaluacion(client,ev,escritas.rows.map(n=>n.estudiante_id),{
+          tipo:"notas_publicadas",titulo:`Nota disponible en ${asig.materia_nombre}`,destino,
+          cuerpo:`${ev.nombre}. Consultá el resultado en Notas.`
+        });
+        entrega = {ids,datos:{title:"Notas publicadas",body:"Hay una calificación disponible en LCF Familias.",url:destino}};
+        respuesta = {ok:true,publicadas:notas.length};
+      }
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    if (client) await client.query("ROLLBACK").catch(() => {});
+    if (error.status) return res.status(error.status).json({error:error.message});
+    return next(error);
+  } finally { client?.release(); }
+  res.json(respuesta);
+  if (entrega?.ids.length) avisarDispositivos(entrega.ids,entrega.datos)
+    .catch(error=>console.error("Avisos de evaluación:",error.message));
+});
+
 // ── EDITAR evaluación (metadatos solamente, NO los indicadores) ────────
 // Para cambiar indicadores hay que crear una nueva evaluación.
 // Esto evita que editar indicadores rompa notas ya existentes.
@@ -601,7 +695,10 @@ router.delete("/evaluaciones/:id", requireAuth, async (req, res) => {
   if (err) return res.status(err).json({ error: msg });
   const cierre = await getEstadoPeriodo(u.id, row.seccion_id, row.materia_id, row.subgrupo, row.periodo,row.anio);
   if (cierre.cerrado) return res.status(423).json({ error: "El período está cerrado. Pedile al admin que lo reabra para hacer cambios." });
-  await pool.query("DELETE FROM evaluaciones WHERE id=$1", [row.id]);
+  await pool.query(`WITH eliminada AS (DELETE FROM evaluaciones WHERE id=$1 RETURNING id)
+    DELETE FROM avisos_familia af USING eliminada
+    WHERE starts_with(af.clave,'evaluacion-actividad_asignada-'||eliminada.id||'-')
+       OR starts_with(af.clave,'evaluacion-notas_publicadas-'||eliminada.id||'-')`, [row.id]);
   res.json({ ok: true });
 });
 
@@ -622,7 +719,7 @@ router.get("/evaluaciones/:id/notas", requireAuth, async (req, res) => {
       COALESCE(ad.observacion,'') AS adecuacion_observacion
     FROM estudiantes e
     LEFT JOIN adecuaciones_estudiante ad ON ad.estudiante_id=e.id
-    WHERE e.seccion_id = $1 AND e.activo = true
+    WHERE e.seccion_id = $1 AND e.activo = true AND NOT COALESCE(e.archivado,false)
       AND (($2::text IS NULL) OR e.subgrupo = $2)
     ORDER BY e.primer_apellido, e.segundo_apellido, e.nombre
   `, [ev.seccion_id, ev.subgrupo || null]);
@@ -642,7 +739,8 @@ router.get("/evaluaciones/:id/notas", requireAuth, async (req, res) => {
     "SELECT estudiante_id,observacion FROM evaluacion_observaciones WHERE evaluacion_id=$1",
     [ev.id]
   );
-  res.json({ evaluacion: ev, estudiantes: estudiantes.rows, indicadores, notas, observaciones:observaciones.rows });
+  const publicadas=await pool.query("SELECT COUNT(*)::int AS total FROM evaluaciones_notas_publicadas WHERE evaluacion_id=$1",[ev.id]);
+  res.json({ evaluacion: {...ev,cant_publicadas:publicadas.rows[0].total}, estudiantes: estudiantes.rows, indicadores, notas, observaciones:observaciones.rows });
 });
 
 // ── GUARDAR notas de una evaluación ────────────────────────────────────
@@ -661,10 +759,15 @@ router.put("/evaluaciones/:id/notas", requireAuth, async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const vigente = await getEvaluacionMia(u,ev.id,client,true);
+    if (vigente.err) throw new Error(vigente.msg);
+    const padron = new Set(await padronEvaluacion(client,vigente.row));
+    if ([...notas,...observaciones].some(item => !padron.has(Number(item?.estudiante_id))))
+      throw new Error("La lista de estudiantes cambió. Recargá la evaluación antes de guardar.");
 
     if (ev.tipo === 'examen') {
       // Cargar puntaje total para validar
-      const ptotal = Number(ev.puntaje_total);
+      const ptotal = Number(vigente.row.puntaje_total);
       for (const n of notas) {
         const eid = Number(n.estudiante_id);
         const v = n.puntos_obtenidos;

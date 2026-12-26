@@ -50,6 +50,7 @@ app.use(csrfProtection());
 app.use(rejectActiveMarkup);
 
 app.use("/api/auth",           require("./routes/auth"));
+app.use("/api/recuperacion",   require("./routes/recuperacion"));
 app.use("/api/admin",          requireAuth, require("./routes/admin"));
 app.use("/api/estudiantes",    requireAuth, require("./routes/estudiantes"));
 app.use("/api/encargados",     requireAuth, require("./routes/encargados"));
