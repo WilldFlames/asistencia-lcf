@@ -1221,7 +1221,7 @@ tr:hover td{background:#f8fafc;}
     </div>
 
     <section class="pp-panel" id="pp-cont-notas" style="display:none;" aria-labelledby="pp-notas-titulo">
-      <div class="pp-section-title"><h2 id="pp-notas-titulo">Notas publicadas</h2><span id="pp-notas-anio" class="pp-help"></span></div>
+      <div class="pp-section-title"><h2 id="pp-notas-titulo">Notas y observaciones</h2><span id="pp-notas-anio" class="pp-help"></span></div>
       <div id="pp-notas-lista" class="pp-notas-lista" aria-live="polite"></div>
     </section>
     <section class="pp-panel" id="pp-cont-mensajes" style="display:none;" aria-labelledby="pp-mensajes-titulo">
@@ -19054,7 +19054,7 @@ async function ppCargarAvisos(){
       <article style="padding:14px 2px;border-bottom:1px solid #e8eef4;">
         <div style="font-weight:800;font-size:14px;color:#173f62;">${htmlSeguro(a.titulo)}</div>
         <div style="font-size:13px;margin-top:5px;white-space:pre-wrap;line-height:1.55;">${htmlSeguro(a.cuerpo)}</div>
-        ${a.tipo==='notas_publicadas'?'<button class="auth-enlace" type="button" onclick="ppTab(\'notas\')">Abrir Notas</button>':''}
+        ${['notas_publicadas','observaciones_publicadas'].includes(a.tipo)?'<button class="auth-enlace" type="button" onclick="ppTab(\'notas\')">Abrir Notas</button>':''}
         <div class="pp-help" style="margin-top:6px;">${fmtF(a.created_at)}${a.para_todos?' · Para toda la institución':''}</div>
       </article>`).join(''):'<div class="pp-help" style="padding:25px;text-align:center;">No hay avisos por el momento.</div>';
   }catch(e){document.getElementById('pp-anuncios').innerHTML=`<div class="pp-help">${htmlSeguro(e.message)}</div>`;}

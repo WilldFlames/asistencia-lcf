@@ -2324,6 +2324,29 @@ async function initDB() {
     `);
     await client.query(`CREATE INDEX IF NOT EXISTS idx_notas_publicadas_est
       ON evaluaciones_notas_publicadas(estudiante_id,evaluacion_id)`);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS evaluaciones_observaciones_publicadas (
+        evaluacion_id INTEGER NOT NULL REFERENCES evaluaciones(id) ON DELETE CASCADE,
+        estudiante_id INTEGER NOT NULL REFERENCES estudiantes(id) ON DELETE CASCADE,
+        contenido JSONB NOT NULL,
+        publicada_en TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (evaluacion_id, estudiante_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_obs_publicadas_est
+        ON evaluaciones_observaciones_publicadas(estudiante_id,evaluacion_id);
+    `);
+    // Las observaciones que ya eran visibles conservan su texto y fecha de publicación.
+    await client.query(`
+      WITH migradas AS (
+        INSERT INTO evaluaciones_observaciones_publicadas(evaluacion_id,estudiante_id,contenido,publicada_en)
+        SELECT evaluacion_id,estudiante_id,jsonb_build_object(
+          'nombre',nota->>'nombre','fecha',nota->>'fecha','tipo',nota->>'tipo',
+          'periodo',nota->>'periodo','observacion',nota->>'observacion'),publicada_en
+        FROM evaluaciones_notas_publicadas WHERE nota->>'observacion' ~ '[^[:space:]]'
+        ON CONFLICT (evaluacion_id,estudiante_id) DO NOTHING
+      )
+      UPDATE evaluaciones_notas_publicadas SET nota=nota-'observacion' WHERE nota ? 'observacion'
+    `);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS evaluacion_observaciones (
