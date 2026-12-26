@@ -7,10 +7,10 @@ const { notificarCedula } = require("../utils/push-familias");
 const esId = id => Number.isInteger(id) && id > 0 && id <= 2147483647;
 const paginaMensajes = 50;
 
-async function contactos(db, {lado, docenteId, estudianteId, cedula}) {
+async function contactos(db, {lado, docenteId, estudianteId, cedula, listarPadron=false}) {
   const {anio,nombre:periodo} = await obtenerPeriodoActual(db);
   const r = await db.query(`
-    WITH estudiantes_contactables AS (
+    WITH padron AS (
       SELECT e.id AS estudiante_id,e.seccion_id,e.subgrupo,
         TRIM(CONCAT_WS(' ',e.nombre,e.primer_apellido,e.segundo_apellido)) AS estudiante,
         s.nombre AS seccion,
@@ -18,16 +18,18 @@ async function contactos(db, {lado, docenteId, estudianteId, cedula}) {
         TRIM(CONCAT_WS(' ',enc.nombre,enc.primer_apellido,enc.segundo_apellido)) AS encargado
       FROM estudiantes e
       JOIN secciones s ON s.id=e.seccion_id
-      JOIN encargados enc ON enc.estudiante_id=e.id AND enc.es_principal
-      JOIN padres_acceso p ON p.cedula=regexp_replace(translate(enc.cedula,'./-' || chr(92),''),'[[:space:]]','','g')
+      LEFT JOIN encargados enc ON enc.estudiante_id=e.id AND enc.es_principal
+      LEFT JOIN padres_acceso p ON p.cedula=regexp_replace(translate(enc.cedula,'./-' || chr(92),''),'[[:space:]]','','g')
         AND p.activo AND p.servicio_habilitado
       WHERE e.activo AND NOT COALESCE(e.archivado,false)
+        AND ($7::boolean OR p.id IS NOT NULL)
         AND ($4::int IS NULL OR e.id=$4) AND ($5::text IS NULL OR p.cedula=$5)
     ), vinculados AS (
-      SELECT ec.estudiante_id,a.profesor_id AS docente_id,m.nombre AS materia
-      FROM estudiantes_contactables ec
+      SELECT ec.estudiante_id,a.profesor_id AS docente_id,m.nombre AS materia,false AS guia
+      FROM padron ec
       JOIN asignaciones a ON a.seccion_id=ec.seccion_id AND COALESCE(a.anio,$1)=$1
-        AND COALESCE(a.activa,true) AND (COALESCE(a.subgrupo,'')='' OR a.subgrupo=ec.subgrupo)
+        AND COALESCE(a.activa,true)
+        AND (COALESCE(BTRIM(a.subgrupo),'')='' OR UPPER(BTRIM(a.subgrupo))=UPPER(BTRIM(ec.subgrupo)))
       JOIN materias m ON m.id=a.materia_id AND m.nombre NOT IN ('Guía','Orientación')
       WHERE (
         COALESCE(a.periodo,'I Período')=$2
@@ -36,35 +38,41 @@ async function contactos(db, {lado, docenteId, estudianteId, cedula}) {
           AND NOT EXISTS(
             SELECT 1 FROM asignaciones a2 WHERE a2.seccion_id=a.seccion_id AND a2.materia_id=a.materia_id
               AND a2.periodo=$2 AND COALESCE(a2.anio,$1)=$1 AND COALESCE(a2.activa,true)
-              AND (COALESCE(a2.subgrupo,'')='' OR a2.subgrupo=ec.subgrupo)
+              AND (COALESCE(BTRIM(a2.subgrupo),'')='' OR UPPER(BTRIM(a2.subgrupo))=UPPER(BTRIM(ec.subgrupo)))
           ))
       )
       UNION ALL
-      SELECT ec.estudiante_id,CASE WHEN ga.seccion_id IS NOT NULL THEN ga.profesor_id ELSE g.profesor_id END,'Profesor guía'
-      FROM estudiantes_contactables ec
+      SELECT ec.estudiante_id,CASE WHEN ga.seccion_id IS NOT NULL THEN ga.profesor_id ELSE g.profesor_id END,NULL::text,true
+      FROM padron ec
       LEFT JOIN seccion_guia_anio ga ON ga.seccion_id=ec.seccion_id AND ga.anio=$1
       LEFT JOIN seccion_guia g ON g.seccion_id=ec.seccion_id
     ), agrupados AS (
-      SELECT estudiante_id,docente_id,STRING_AGG(DISTINCT materia,', ' ORDER BY materia) AS materias
+      SELECT estudiante_id,docente_id,STRING_AGG(DISTINCT materia,', ' ORDER BY materia) AS materias_clase,
+        BOOL_OR(NOT guia) AS es_clase,BOOL_OR(guia) AS es_guia
       FROM vinculados WHERE docente_id IS NOT NULL AND ($3::int IS NULL OR docente_id=$3)
       GROUP BY estudiante_id,docente_id
     )
-    SELECT ec.*,ag.docente_id,ag.materias,
+    SELECT ec.*,ag.docente_id,ag.materias_clase,ag.es_clase,ag.es_guia,
+      CONCAT_WS(', ',ag.materias_clase,CASE WHEN ag.es_guia THEN 'Profesor guía' END) AS materias,
       TRIM(CONCAT_WS(' ',u.nombre,u.primer_apellido,u.segundo_apellido)) AS docente,
-      c.id AS conversacion_id,m.ultimo,m.pendientes
+      c.id AS conversacion_id,m.ultimo,m.pendientes,permiso.contactable
     FROM agrupados ag
-    JOIN estudiantes_contactables ec ON ec.estudiante_id=ag.estudiante_id
+    JOIN padron ec ON ec.estudiante_id=ag.estudiante_id
     JOIN usuarios u ON u.id=ag.docente_id AND u.activo AND NOT COALESCE(u.eliminado,false)
       AND u.rol IN ('profesor','profesor_guia')
-    LEFT JOIN conversaciones_familia c ON c.anio=$1 AND c.estudiante_id=ec.estudiante_id
+    CROSS JOIN LATERAL (
+      SELECT ec.encargado_id IS NOT NULL AND
+        regexp_replace(translate(u.cedula,'./-' || chr(92),''),'[[:space:]]','','g')<>ec.cedula AS contactable
+    ) permiso
+    LEFT JOIN conversaciones_familia c ON permiso.contactable AND c.anio=$1 AND c.estudiante_id=ec.estudiante_id
       AND c.docente_id=ag.docente_id AND c.encargado_id=ec.encargado_id
     LEFT JOIN LATERAL (
       SELECT MAX(creado_en) AS ultimo,COUNT(*) FILTER (WHERE remitente<>$6 AND leido_en IS NULL)::int AS pendientes
       FROM mensajes_familia WHERE conversacion_id=c.id
     ) m ON true
-    WHERE regexp_replace(translate(u.cedula,'./-' || chr(92),''),'[[:space:]]','','g')<>ec.cedula
+    WHERE $7::boolean OR permiso.contactable
     ORDER BY m.ultimo DESC NULLS LAST,ec.seccion,ec.estudiante,docente`,
-    [anio,periodo,docenteId,estudianteId,cedula,lado]);
+    [anio,periodo,docenteId,estudianteId,cedula,lado,listarPadron]);
   return {anio,filas:r.rows};
 }
 
@@ -77,12 +85,19 @@ function publicarContacto(fila, lado, anio) {
   return {
     id:docente ? fila.estudiante_id : fila.docente_id,
     nombre:docente ? fila.estudiante : fila.docente,
-    otro:docente ? fila.encargado : fila.estudiante,
+    otro:docente ? (fila.contactable ? fila.encargado : "") : fila.estudiante,
     seccion:fila.seccion,
     materias:fila.materias,
     pendientes:fila.pendientes,
     ultimo:fila.ultimo,
-    version:versionContacto(fila,anio)
+    contactable:fila.contactable,
+    version:fila.contactable ? versionContacto(fila,anio) : null,
+    ...(docente ? {
+      grupos:[...(fila.es_clase ? [fila.seccion] : []), ...(fila.es_guia ? [fila.seccion+" G"] : [])],
+      materias_clase:fila.materias_clase,
+      motivo:!fila.encargado_id ? "Sin acceso habilitado a LCF Familias" :
+        !fila.contactable ? "Tu propia cuenta familiar" : null
+    } : {})
   };
 }
 
@@ -111,7 +126,7 @@ function crearRouterContacto(lado) {
   }
 
   router.get("/",ruta(async (req,res) => {
-    const {anio,filas} = await contactos(pool,contexto(req));
+    const {anio,filas} = await contactos(pool,{...contexto(req),listarPadron:docente});
     res.json({contactos:filas.map(fila=>publicarContacto(fila,lado,anio))});
   }));
 

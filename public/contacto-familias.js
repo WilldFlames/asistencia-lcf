@@ -106,12 +106,7 @@ function montarConversaciones(lado, base, contenedorId, contacto) {
     };
     campo(".chat-refrescar").onclick = () => cargarConversacion(estado);
     campo(".chat-volver").onclick = () => {
-      estado.revision++;
-      estado.id = null;
-      estado.envio = null;
-      raiz.classList.remove("chat-activo");
-      campo(".chat-datos").hidden = true;
-      campo(".chat-instruccion").hidden = false;
+      cerrarConversacionChat(estado);
       dibujarContactos(estado);
       campo("input").focus();
     };
@@ -124,10 +119,23 @@ function montarConversaciones(lado, base, contenedorId, contacto) {
   cargarContactosChat(estado);
 }
 
+function cerrarConversacionChat(estado) {
+  estado.revision++;
+  estado.id = null;
+  estado.envio = null;
+  estado.raiz.classList.remove("chat-activo");
+  estado.campo(".chat-datos").hidden = true;
+  estado.campo(".chat-instruccion").hidden = false;
+}
+
+function gruposChat(contacto) {
+  return contacto.grupos ?? [contacto.seccion];
+}
+
 function actualizarSeccionesChat(estado) {
   const selector = estado.campo("select");
   if (!selector) return;
-  const secciones = [...new Set(estado.contactos.map(c=>c.seccion).filter(Boolean))]
+  const secciones = [...new Set(estado.contactos.flatMap(gruposChat).filter(Boolean))]
     .sort((a,b)=>a.localeCompare(b,"es-CR",{numeric:true}));
   if (selector.options.length === secciones.length + 1 &&
       secciones.every((seccion,i)=>selector.options[i+1].value===seccion)) return;
@@ -141,14 +149,18 @@ function dibujarContactos(estado) {
   const {campo,id,contactos} = estado;
   const filtro = normalizarNombre(campo("input").value);
   const seccion = campo("select")?.value;
-  const visibles = contactos.filter(c=>(!seccion || c.seccion===seccion) &&
+  const visibles = contactos.filter(c=>(!seccion || gruposChat(c).includes(seccion)) &&
     normalizarNombre(`${c.nombre} ${c.otro} ${c.seccion} ${c.materias}`).includes(filtro));
-  campo(".chat-contactos").innerHTML = visibles.length ? visibles.map(c=>`<button type="button" class="chat-contacto"
-    data-contacto="${Number(c.id)}" aria-pressed="${c.id===id}">
+  campo(".chat-contactos").innerHTML = visibles.length ? visibles.map(c=>{
+    const materias = seccion === c.seccion+" G" ? "Profesor guía" : seccion ? (c.materias_clase ?? c.materias) : c.materias;
+    return `<button type="button" class="chat-contacto"
+    data-contacto="${Number(c.id)}" aria-pressed="${c.id===id}"${c.contactable===false?" disabled":""}>
     ${c.pendientes ? `<span class="chat-contador" aria-label="${Number(c.pendientes)} sin leer">${Number(c.pendientes)}</span>` : ""}
-    <strong>${htmlSeguro(c.nombre)}</strong><small>${htmlSeguro(c.seccion + " · " + c.materias)}</small>
-  </button>`).join("") : `<p class="chat-estado">${seccion ? "No hay estudiantes que coincidan con los filtros." : filtro ? "No hay contactos con esa búsqueda." :
-    estado.lado==="docente" ? "No hay encargados habilitados para tus estudiantes." : "No hay docentes asignados para este estudiante."}</p>`;
+    <strong>${htmlSeguro(c.nombre)}</strong><small>${htmlSeguro((seccion || c.seccion) + " · " + materias)}</small>
+    ${c.motivo ? `<small>${htmlSeguro(c.motivo)}</small>` : ""}
+  </button>`;
+  }).join("") : `<p class="chat-estado">${seccion ? "No hay estudiantes que coincidan con los filtros." : filtro ? "No hay contactos con esa búsqueda." :
+    estado.lado==="docente" ? "No hay estudiantes en tus grupos vigentes." : "No hay docentes asignados para este estudiante."}</p>`;
 }
 
 async function cargarContactosChat(estado) {
@@ -158,6 +170,8 @@ async function cargarContactosChat(estado) {
     const r = await api(estado.base);
     if (!r || conversacionesLCF[estado.lado] !== estado) return;
     estado.contactos = r.contactos;
+    if (estado.id !== null && !estado.contactos.some(c=>c.id===estado.id && c.contactable!==false))
+      cerrarConversacionChat(estado);
     actualizarSeccionesChat(estado);
     dibujarContactos(estado);
     if (estado.lado === "familia" && chatVisible(estado)) {
@@ -177,7 +191,7 @@ async function cargarContactosChat(estado) {
 function seleccionarContacto(estado,id) {
   if (estado.id === id) { cargarConversacion(estado); return; }
   const contacto = estado.contactos.find(c=>c.id===id);
-  if (!contacto) return;
+  if (!contacto || contacto.contactable === false) return;
   const {campo} = estado;
   estado.id = id;
   estado.version = contacto.version;
